@@ -462,8 +462,15 @@ func TestPreflightAbortsOnAuth(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "preflight failed") || !strings.Contains(err.Error(), "http_401") {
 		t.Fatalf("err %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(out, "trials.jsonl")); !os.IsNotExist(statErr) {
-		t.Fatalf("suite should not have started: %v", statErr)
+	if !strings.Contains(err.Error(), "aborted before any task turn") {
+		t.Fatalf("err %v", err)
+	}
+	trials, rerr := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if len(trials) != 1 || trials[0].TaskID != "task_sanity" || trials[0].Status != "infra_error" || trials[0].Reason != "preflight" || !trials[0].Retryable {
+		t.Fatalf("recorded %+v", trials)
 	}
 	info, err := result.ReadRun(filepath.Join(out, "run.json"))
 	if err != nil || info == nil || info.PreflightError == "" {
@@ -636,5 +643,73 @@ func TestInterruptRecordsInfra(t *testing.T) {
 	}
 	if len(trials) != 1 || trials[0].Status != "infra_error" || trials[0].Reason != "interrupted" {
 		t.Fatalf("info err=%v summary=%+v trials=%+v", err, info.Summary, trials)
+	}
+}
+
+func TestQueuedTrialsDoNotConsumeTimeout(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	for _, id := range []string{"task_a", "task_b", "task_c"} {
+		writeTask(t, suiteDir, id, "PINCH_FAKE_SLEEP_MS=1200", sanityGrader)
+		path := filepath.Join(suiteDir, id, "task.toml")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = []byte(strings.Replace(string(raw), "timeout_seconds = 30", "timeout_seconds = 2", 1))
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(root, "out")
+	info, err := Run(context.Background(), Config{
+		Model: "google/gemma-4-26b-a4b-it", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3", SkipPreflight: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Summary.Scored != 3 || info.Summary.AgentFailed != 0 {
+		t.Fatalf("%+v", info.Summary)
+	}
+	trials, err := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trials) != 3 {
+		t.Fatalf("trials %d", len(trials))
+	}
+	for _, tr := range trials {
+		if tr.Status != "scored" || tr.Reason == "timeout" {
+			t.Fatalf("%s %s %s", tr.TaskID, tr.Status, tr.Reason)
+		}
+	}
+}
+
+func TestPreflightTimeoutRecordsTask(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeMiniSuite(t, suiteDir)
+	out := filepath.Join(root, "out")
+	info, err := Run(context.Background(), Config{
+		Model: "google/gemma-4-26b-a4b-it", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3",
+		PreflightTimeout: time.Second,
+		ExtraEnv:         map[string]string{"FAKE_PREFLIGHT_SLEEP": "8"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "preflight failed") || !strings.Contains(err.Error(), "aborted before any task turn") {
+		t.Fatalf("err %v", err)
+	}
+	if info.PreflightError == "" {
+		t.Fatal("empty preflight error")
+	}
+	trials, rerr := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if len(trials) != 1 || trials[0].TaskID != "task_sanity" || trials[0].Status != "infra_error" || trials[0].Reason != "preflight" || trials[0].Score != nil {
+		t.Fatalf("%+v", trials)
 	}
 }

@@ -22,7 +22,11 @@ func TestPathHermesWithDefaultRlimits(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "hermes"), body, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+filepath.Dir(goBin)+":/usr/bin:/bin")
 	iso := &isolate.ProcessBackend{Exe: buildPinch(t)}
 	ad := &Adapter{
 		Iso: iso,

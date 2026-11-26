@@ -30,30 +30,32 @@ import (
 
 // Config is one invocation of `pinch run`.
 type Config struct {
-	AgentName     string
-	Model         string
-	Provider      string
-	SuiteDir      string
-	OutDir        string
-	TmpDir        string
-	Jobs          int
-	Trials        int
-	ShardIndex    int
-	ShardCount    int
-	HermesBin     string
-	TaskIDs       []string
-	Resume        bool
-	Force         bool
-	SkipPreflight bool
-	JudgeModel    string
-	JudgeProvider string
-	JudgeJobs     int
-	Limits        isolate.Limits
-	Python        string
-	ExtraEnv      map[string]string
-	KeepTmp       bool
-	IdleExit      int
-	Logf          func(string, ...any)
+	AgentName        string
+	Model            string
+	Provider         string
+	SuiteDir         string
+	OutDir           string
+	TmpDir           string
+	Jobs             int
+	Trials           int
+	ShardIndex       int
+	ShardCount       int
+	HermesBin        string
+	TaskIDs          []string
+	Resume           bool
+	Force            bool
+	SkipPreflight    bool
+	JudgeModel       string
+	JudgeProvider    string
+	JudgeJobs        int
+	JudgeTimeout     time.Duration
+	PreflightTimeout time.Duration
+	Limits           isolate.Limits
+	Python           string
+	ExtraEnv         map[string]string
+	KeepTmp          bool
+	IdleExit         int
+	Logf             func(string, ...any)
 }
 
 // Run executes the suite. It returns the number of infra errors so the CLI
@@ -76,6 +78,12 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	}
 	if cfg.Python == "" {
 		cfg.Python = "python3"
+	}
+	if cfg.PreflightTimeout <= 0 {
+		cfg.PreflightTimeout = 120 * time.Second
+	}
+	if cfg.JudgeTimeout <= 0 {
+		cfg.JudgeTimeout = judge.DefaultTimeout
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
@@ -175,18 +183,20 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 		return info, err
 	}
 
+	jsonlPath := filepath.Join(cfg.OutDir, "trials.jsonl")
 	var preUsage *agent.Usage
 	if !cfg.SkipPreflight {
 		preUsage, err = preflight(ctx, cfg, iso, ad, runTmp)
 		if err != nil {
 			info.PreflightError = err.Error()
-			info = finishInvocation(info, now, preUsage, nil)
+			n := recordPreflightAbort(cfg, tasks, jsonlPath, agentVersion, s, err)
+			all, _ := result.ReadTrials(jsonlPath)
+			info.Summary = result.Summarize(all)
+			info = finishInvocation(info, now, preUsage, all)
 			_ = result.WriteRun(runPath, info)
-			return info, err
+			return info, fmt.Errorf("preflight failed; aborted before any task turn (%d tasks recorded as infra_error/preflight): %w", n, err)
 		}
 	}
-
-	jsonlPath := filepath.Join(cfg.OutDir, "trials.jsonl")
 	done := map[string]bool{}
 	if cfg.Resume {
 		existing, err := result.ReadTrials(jsonlPath)
@@ -268,13 +278,68 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	return info, nil
 }
 
+// recordPreflightAbort writes one retryable infra_error per task this shard
+// would have run, so a preflight timeout shows up in trials.jsonl instead of
+// an empty run.
+func recordPreflightAbort(cfg Config, tasks []task.Task, jsonlPath, agentVersion string, s suite.Suite, cause error) int {
+	done := map[string]bool{}
+	if cfg.Resume {
+		existing, err := result.ReadTrials(jsonlPath)
+		if err == nil {
+			for _, tr := range result.Latest(existing) {
+				if result.Done(tr) {
+					done[result.Key(tr.TaskID, tr.Trial)] = true
+				}
+			}
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	n := 0
+	seq := 0
+	trials := cfg.Trials
+	if trials < 1 {
+		trials = 1
+	}
+	for _, t := range tasks {
+		for trial := 0; trial < trials; trial++ {
+			if seq%cfg.ShardCount == cfg.ShardIndex && !done[result.Key(t.ID, trial)] {
+				rec := result.Trial{
+					TaskID:        t.ID,
+					Trial:         trial,
+					Status:        agent.StatusInfraError,
+					MaxScore:      1,
+					Reason:        "preflight",
+					Retryable:     true,
+					Agent:         "hermes",
+					AgentVersion:  agentVersion,
+					Model:         cfg.Model,
+					Provider:      cfg.Provider,
+					StartedAt:     now,
+					FinishedAt:    now,
+					RunnerVersion: version.Version,
+					SuiteHash:     s.Hash,
+					Category:      t.Category,
+					Error:         cause.Error(),
+				}
+				if err := result.AppendJSONL(jsonlPath, rec); err == nil {
+					n++
+				}
+			}
+			seq++
+		}
+	}
+	return n
+}
+
 type unit struct {
 	task  task.Task
 	trial int
 }
 
 func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Adapter, s suite.Suite, job unit, runTmp, agentVersion string, agentSem, judgeSem chan struct{}, jclient *judge.Client) result.Trial {
-	started := time.Now().UTC()
+	// The timeout starts when this trial holds an agent slot. Time spent
+	// queued on agentSem is not part of the task budget.
+	var started time.Time
 	rec := result.Trial{
 		TaskID:        job.task.ID,
 		Trial:         job.trial,
@@ -284,13 +349,16 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 		AgentVersion:  agentVersion,
 		Model:         cfg.Model,
 		Provider:      cfg.Provider,
-		StartedAt:     started.Format(time.RFC3339),
 		RunnerVersion: version.Version,
 		SuiteHash:     s.Hash,
 		Category:      job.task.Category,
 		Retryable:     true,
 	}
 	finish := func() result.Trial {
+		if started.IsZero() {
+			started = time.Now().UTC()
+		}
+		rec.StartedAt = started.Format(time.RFC3339)
 		rec.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		rec.DurationMS = time.Since(started).Milliseconds()
 		return rec
@@ -312,6 +380,7 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 			return finish()
 		}
 	}
+	started = time.Now().UTC()
 	released := false
 	releaseAgent := func() {
 		if agentSem != nil && !released {
@@ -538,8 +607,7 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 			js, jb, ju, err := runJudge(ctx, cfg, jclient, job.task, collected.Events, env.Workspace, diffPath, env.Root)
 			if err != nil {
 				class = agent.StatusInfraError
-				reason = "judge"
-				retryable = true
+				reason, retryable = judge.ClassifyError(err)
 				doGrade = false
 				rec.Error = err.Error()
 			} else {

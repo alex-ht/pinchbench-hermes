@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/alex-ht/pinchbench-hermes/internal/convert"
 	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
@@ -64,9 +65,11 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	resume := fs.Bool("resume", true, "skip scored and agent-failed trials already in trials.jsonl; re-run infra errors")
 	force := fs.Bool("force", false, "resume even when model, provider, agent version, or suite hash differ")
 	skipPreflight := fs.Bool("skip-preflight", false, "do not run the cheap provider check before the suite")
+	preflightTimeout := fs.Duration("preflight-timeout", 120*time.Second, "deadline for the preflight turn")
 	judgeModel := fs.String("judge-model", "", "LLM judge model (required for hybrid and llm_judge tasks)")
 	judgeProvider := fs.String("judge-provider", "", "judge provider: openrouter, azure, or openai")
 	judgeJobs := fs.Int("judge-j", 2, "parallel judge calls")
+	judgeTimeout := fs.Duration("judge-timeout", 300*time.Second, "HTTP deadline for one judge completion")
 	python := fs.String("python", "python3", "python used for graders")
 	keepTmp := fs.Bool("keep-tmp", false, "leave trial directories in the temp root")
 	idle := fs.Int("idle-exit", 30, "gateway.unmanaged_idle_exit_seconds written into the trial config")
@@ -104,24 +107,26 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	cfg := runner.Config{
-		AgentName:     *agentName,
-		Model:         *model,
-		Provider:      *provider,
-		SuiteDir:      *suiteDir,
-		OutDir:        out,
-		TmpDir:        *tmpDir,
-		Jobs:          *jobs,
-		Trials:        *trials,
-		ShardIndex:    shardIndex,
-		ShardCount:    shardCount,
-		HermesBin:     *hermesBin,
-		TaskIDs:       tasks,
-		Resume:        *resume,
-		Force:         *force,
-		SkipPreflight: *skipPreflight,
-		JudgeModel:    *judgeModel,
-		JudgeProvider: *judgeProvider,
-		JudgeJobs:     *judgeJobs,
+		AgentName:        *agentName,
+		Model:            *model,
+		Provider:         *provider,
+		SuiteDir:         *suiteDir,
+		OutDir:           out,
+		TmpDir:           *tmpDir,
+		Jobs:             *jobs,
+		Trials:           *trials,
+		ShardIndex:       shardIndex,
+		ShardCount:       shardCount,
+		HermesBin:        *hermesBin,
+		TaskIDs:          tasks,
+		Resume:           *resume,
+		Force:            *force,
+		SkipPreflight:    *skipPreflight,
+		JudgeModel:       *judgeModel,
+		JudgeProvider:    *judgeProvider,
+		JudgeJobs:        *judgeJobs,
+		JudgeTimeout:     *judgeTimeout,
+		PreflightTimeout: *preflightTimeout,
 		Limits: isolate.Limits{
 			AddressSpace: *rlimitAS,
 			CPUSeconds:   *rlimitCPU,
@@ -231,7 +236,7 @@ func cmdMerge(args []string, stdout, stderr io.Writer) int {
 const usageText = `pinchbench-hermes — benchmark Hermes Agent
 
 Usage:
-  pinch run --agent hermes --model <model> --suite <dir> [-j N] [--judge-model <model>] [--judge-j N]
+  pinch run --agent hermes --model <model> --suite <dir> [-j N] [--judge-model <model>] [--judge-j N] [--judge-timeout 300s] [--preflight-timeout 120s]
   pinch convert --from <upstream checkout> --out suite/full --only all
   pinch report <results-dir>
   pinch merge --out <dir> <run-dir>...

@@ -1,6 +1,6 @@
 id = "task_polymarket_briefing"
 name = "Polymarket + News Briefing"
-category = "Research"
+category = "research"
 grading_type = "hybrid"
 timeout_seconds = 180
 grader_timeout_seconds = 60

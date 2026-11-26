@@ -21,6 +21,10 @@ func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Ad
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("preflight interrupted: %w", ctx.Err())
 	}
+	timeout := cfg.PreflightTimeout
+	if timeout <= 0 {
+		timeout = 120 * time.Second
+	}
 	id := "preflight-" + randomID()
 	env, err := iso.Prepare(ctx, id, runTmp)
 	if err != nil {
@@ -29,7 +33,7 @@ func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Ad
 	defer os.RemoveAll(env.Root)
 	tsk := task.Task{
 		ID:      "preflight",
-		Timeout: 60 * time.Second,
+		Timeout: timeout,
 		Turns: []task.Turn{{
 			ID:      "preflight",
 			Prompt:  "Reply with the single word ok.",
@@ -46,19 +50,19 @@ func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Ad
 		defer cancel()
 		_, _ = ad.Teardown(cctx, tr)
 	}()
-	res, err := ad.RunTurn(ctx, tr, tsk.Turns[0], 0, 60*time.Second)
+	res, err := ad.RunTurn(ctx, tr, tsk.Turns[0], 0, timeout)
 	if err != nil {
 		if ctx.Err() != nil {
-			return res.Usage, fmt.Errorf("preflight interrupted: %w", err)
+			return res.Usage, fmt.Errorf("preflight interrupted after %s: %w", timeout, err)
 		}
-		return res.Usage, fmt.Errorf("preflight: %w", err)
+		return res.Usage, fmt.Errorf("preflight failed after %s: %w", timeout, err)
 	}
 	if res.Outcome.Class != "completed" {
 		detail := strings.TrimSpace(res.Text)
 		if detail == "" {
 			detail = res.Outcome.Reason
 		}
-		return res.Usage, fmt.Errorf("preflight failed (%s): %s", res.Outcome.Reason, detail)
+		return res.Usage, fmt.Errorf("preflight failed (%s) after %s: %s", res.Outcome.Reason, timeout, detail)
 	}
 	return res.Usage, nil
 }

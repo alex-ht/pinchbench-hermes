@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alex-ht/pinchbench-hermes/internal/judge"
 	"github.com/alex-ht/pinchbench-hermes/internal/report"
@@ -157,6 +158,86 @@ func rewriteSuite(t *testing.T, suiteDir string) {
 	b.WriteString("]\n")
 	if err := os.WriteFile(filepath.Join(suiteDir, "suite.toml"), []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestJudgeContextLimitIsNotRetryable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"This model's maximum context length is 128000 tokens","type":"invalid_request_error","code":"context_length_exceeded"}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("PINCH_JUDGE_BASE_URL", srv.URL)
+	t.Setenv("OPENROUTER_API_KEY", "test-key")
+
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeHybrid(t, suiteDir)
+	out := filepath.Join(root, "out")
+	info, err := Run(context.Background(), Config{
+		Model: "google/gemma-4-26b-a4b-it", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3", SkipPreflight: true,
+		JudgeModel: "z-ai/glm-5.3-flash", JudgeProvider: "openrouter", JudgeJobs: 1,
+		JudgeTimeout: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Summary.InfraError != 1 {
+		t.Fatalf("%+v", info.Summary)
+	}
+	trials, err := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trials) != 1 || trials[0].Status != "infra_error" || trials[0].Reason != "judge_context_limit" || trials[0].Retryable || trials[0].Score != nil {
+		t.Fatalf("%+v", trials[0])
+	}
+}
+
+func TestJudgeTemplateEchoIsInfra(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		content := `{"scores": {"criterion": 0.0}, "notes": "brief justification"}`
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonString(content) + `}}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("PINCH_JUDGE_BASE_URL", srv.URL)
+	t.Setenv("OPENROUTER_API_KEY", "test-key")
+
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeHybrid(t, suiteDir)
+	out := filepath.Join(root, "out")
+	_, err := Run(context.Background(), Config{
+		Model: "google/gemma-4-26b-a4b-it", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3", SkipPreflight: true,
+		JudgeModel: "z-ai/glm-5.3-flash", JudgeProvider: "openrouter", JudgeJobs: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trials, err := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trials) != 1 || trials[0].Status != "infra_error" || trials[0].Reason != "judge" || trials[0].Score != nil {
+		t.Fatalf("%+v", trials[0])
+	}
+	if !strings.Contains(trials[0].Error, "placeholder") {
+		t.Fatalf("error %q", trials[0].Error)
+	}
+	prompt, err := os.ReadFile(filepath.Join(out, "artifacts", "task_mix__t0", "judge_prompt.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(prompt), "score 0") || !strings.Contains(string(prompt), "chat transcript") {
+		t.Fatal("deliverable instruction missing")
+	}
+	if strings.Contains(string(prompt), "venv/lib") {
+		t.Fatal("unexpected venv dump")
 	}
 }
 

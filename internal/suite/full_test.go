@@ -2,6 +2,7 @@ package suite
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -27,6 +28,12 @@ func TestFullSuiteCounts(t *testing.T) {
 			llm++
 		default:
 			t.Fatalf("%s type %s", task.ID, task.GradingType)
+		}
+		if task.Category != strings.ToLower(task.Category) {
+			t.Fatalf("%s category %q", task.ID, task.Category)
+		}
+		if task.ID == "task_polymarket_briefing" && task.Category != "research" {
+			t.Fatalf("category %q", task.Category)
 		}
 		if task.Skip {
 			skipped++

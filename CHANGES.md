@@ -73,3 +73,13 @@ The judge sees a canonical trace with tool results capped at 12 000 characters, 
 - Preflight aborts on any non-completed outcome, including `no_result` and timeout, unless `--skip-preflight`. A failed version probe aborts the run.
 - `wall_clock_seconds` is the sum of per-invocation segments, not `finished_at - started_at`.
 - Token counts for turns with no usage file are filled from the stream `result.tokens`, with `cost_status: unknown` when there is no dollar amount. `preflight_cost_usd` is reported separately and included in `total_cost_usd` when the cost is known.
+
+## Live run of 9d3db38
+
+- A trial's timeout starts when it acquires an agent slot. With `-j` smaller than the suite, queued tasks no longer spend their budget waiting and get recorded as `agent_failed` / `timeout` without a turn.
+- The judge HTTP deadline defaults to 300s (`--judge-timeout`). The preflight deadline defaults to 120s (`--preflight-timeout`). A preflight failure aborts before any task turn, records each unstarted task as retryable `infra_error` / `preflight`, prints the reason, and exits non-zero.
+- The judge prompt omits `venv`, `.venv`, `node_modules`, `.git`, `__pycache__`, and `.cache`, and omits binary or non-UTF-8 files. Per-file and total diff size are capped, with an omission notice. HTTP 400 context-length and invalid-request responses, and HTTP 413, are `infra_error` with `retryable: false` (`judge_context_limit` or `judge_invalid_request`).
+- A judge reply that echoes the example key `criterion` or the notes text `brief justification` is rejected and retried. If it still echoes the template, the trial is `infra_error`.
+- The judge is told to score 0 on criteria that require a file when that file is missing from the workspace, instead of crediting a chat-only answer.
+- `pinch merge` sums `total_cost_usd`, `preflight_cost_usd`, and `wall_clock_seconds`, keeps the per-invocation segments, and copies `suite_name`. Mixed cost statuses become `partial`.
+- `task_polymarket_briefing` category is `research`, matching the other research tasks. The converter lowercases categories.

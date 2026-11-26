@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +27,10 @@ type Message struct {
 	Content string `json:"content"`
 }
 
+// DefaultTimeout is the judge HTTP client deadline. Reasoning models
+// regularly need more than two minutes for one completion.
+const DefaultTimeout = 300 * time.Second
+
 // Config is resolved from the environment by FromEnv.
 type Config struct {
 	Provider   string // azure, openrouter, openai
@@ -33,6 +38,7 @@ type Config struct {
 	APIKey     string
 	Model      string
 	APIVersion string // Azure only
+	Timeout    time.Duration
 }
 
 // FromEnv reads judge configuration.
@@ -139,7 +145,7 @@ func (c Client) CompleteDetail(ctx context.Context, messages []Message) (Complet
 	}
 	httpc := c.HTTP
 	if httpc == nil {
-		httpc = &http.Client{Timeout: 120 * time.Second}
+		httpc = &http.Client{Timeout: c.httpTimeout()}
 	}
 	endpoint, headers, err := c.endpoint()
 	if err != nil {
@@ -182,7 +188,7 @@ func (c Client) CompleteDetail(ctx context.Context, messages []Message) (Complet
 		return Completion{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Completion{}, fmt.Errorf("judge http %d: %s", resp.StatusCode, truncate(string(respBody), 500))
+		return Completion{}, &StatusError{Code: resp.StatusCode, Body: string(respBody)}
 	}
 	var parsed struct {
 		Choices []struct {
@@ -250,4 +256,67 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+func (c Client) httpTimeout() time.Duration {
+	if c.Config.Timeout > 0 {
+		return c.Config.Timeout
+	}
+	return DefaultTimeout
+}
+
+// StatusError is a non-2xx judge HTTP response.
+type StatusError struct {
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("judge http %d: %s", e.Code, truncate(e.Body, 500))
+}
+
+// Permanent is true for deterministic request failures: context-length and
+// invalid-request 400s, and 413 payload-too-large. Those will not succeed
+// on a resume of the same prompt.
+func (e *StatusError) Permanent() bool {
+	if e == nil {
+		return false
+	}
+	if e.Code == 413 {
+		return true
+	}
+	if e.Code != 400 {
+		return false
+	}
+	return contextLimited(e.Body) || invalidRequest(e.Body)
+}
+
+// ClassifyError maps a judge failure onto a trial reason and retry bit.
+func ClassifyError(err error) (reason string, retryable bool) {
+	var se *StatusError
+	if errors.As(err, &se) && se.Permanent() {
+		if se.Code == 413 || contextLimited(se.Body) {
+			return "judge_context_limit", false
+		}
+		return "judge_invalid_request", false
+	}
+	return "judge", true
+}
+
+func contextLimited(body string) bool {
+	s := strings.ToLower(body)
+	for _, p := range []string{
+		"context length", "context_length", "maximum context", "context window",
+		"too many tokens", "token limit", "prompt is too long", "maximum tokens",
+	} {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func invalidRequest(body string) bool {
+	s := strings.ToLower(body)
+	return strings.Contains(s, "invalid_request") || strings.Contains(s, "invalid request")
 }

@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestNeverSendsTemperature(t *testing.T) {
@@ -95,6 +97,38 @@ func TestFromEnvOpenRouter(t *testing.T) {
 	}
 	if cfg.BaseURL != "https://openrouter.ai/api/v1" || cfg.Model != "some-model" || cfg.APIKey != "abc" {
 		t.Fatalf("%#v", cfg)
+	}
+}
+
+func TestDefaultJudgeTimeout(t *testing.T) {
+	if DefaultTimeout != 300*time.Second {
+		t.Fatalf("default %s", DefaultTimeout)
+	}
+	if (Client{}).httpTimeout() != DefaultTimeout {
+		t.Fatal((Client{}).httpTimeout())
+	}
+	c := Client{Config: Config{Timeout: 45 * time.Second}}
+	if c.httpTimeout() != 45*time.Second {
+		t.Fatal(c.httpTimeout())
+	}
+}
+
+func TestContextLimitIsPermanent(t *testing.T) {
+	err := &StatusError{Code: 400, Body: `{"error":{"message":"maximum context length exceeded","type":"invalid_request_error"}}`}
+	reason, retry := ClassifyError(err)
+	if reason != "judge_context_limit" || retry {
+		t.Fatalf("%s %v", reason, retry)
+	}
+	reason, retry = ClassifyError(&StatusError{Code: 400, Body: `{"error":{"type":"invalid_request_error","message":"bad schema"}}`})
+	if reason != "judge_invalid_request" || retry {
+		t.Fatalf("%s %v", reason, retry)
+	}
+	reason, retry = ClassifyError(&StatusError{Code: 500, Body: "upstream"})
+	if reason != "judge" || !retry {
+		t.Fatalf("%s %v", reason, retry)
+	}
+	if !strings.Contains(err.Error(), "judge http 400") {
+		t.Fatal(err)
 	}
 }
 

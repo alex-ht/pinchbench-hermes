@@ -252,6 +252,11 @@ func writeTask(opt Options, assets string, id string, d doc) ([]Note, error) {
 		return nil, err
 	}
 	var notes []Note
+	rawCat := d.Category
+	d.Category = strings.ToLower(strings.TrimSpace(d.Category))
+	if d.Category != rawCat {
+		notes = append(notes, Note{Task: id, Change: "category " + rawCat + " normalized to " + d.Category})
+	}
 	if id == "task_files" && strings.Contains(d.Prompt, "**pycache**") {
 		// The upstream prompt wrote the gitignore token as Markdown bold
 		// (`**pycache**`). The grader looks for the literal directory name.

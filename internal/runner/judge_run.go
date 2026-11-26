@@ -16,7 +16,7 @@ func newJudgeClient(cfg Config) (*judge.Client, error) {
 	if strings.TrimSpace(cfg.JudgeModel) == "" {
 		return nil, nil
 	}
-	jc := judge.Config{Model: cfg.JudgeModel, Provider: cfg.JudgeProvider}
+	jc := judge.Config{Model: cfg.JudgeModel, Provider: cfg.JudgeProvider, Timeout: cfg.JudgeTimeout}
 	if jc.Provider == "" {
 		jc.Provider = strings.ToLower(os.Getenv("PINCH_JUDGE_PROVIDER"))
 	}

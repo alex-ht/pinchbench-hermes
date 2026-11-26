@@ -85,6 +85,8 @@ Useful flags:
 | `--judge-model` | Required when the suite contains `hybrid` or `llm_judge` tasks. |
 | `--judge-provider` | `openrouter` (default), `azure`, or `openai`. |
 | `--judge-j` | Parallel judge calls. Default 2. Independent of `-j`. |
+| `--judge-timeout` | HTTP deadline for one judge completion. Default 300s. |
+| `--preflight-timeout` | Deadline for the preflight turn. Default 120s. A timeout aborts the run, records each unstarted task as `infra_error` / `preflight`, and exits non-zero. |
 | `--skip-preflight` | Do not send the cheap check turn before the suite. |
 | `--resume` | Default true. Skips `scored`, `agent_failed`, and `skipped`. Re-runs `infra_error`. Refuses when model, provider, agent version, or suite hash differ from `run.json`. |
 | `--force` | Resume even when those fields differ. `started_at` is still the original run. |
@@ -126,6 +128,8 @@ Each `trials.jsonl` line is one of:
 - `agent_failed` — the agent stopped for its own limit (`max_iterations_reached`) or the trial wall clock (`timeout`). The workspace is still graded, and `score` is set. Resume keeps these.
 - `infra_error` — auth, HTTP 4xx/5xx from the provider, a gateway that fails to start (`gateway_start_failed`), a missing result, an export failure, a grader failure, a judge failure, or `interrupted` after SIGINT/SIGTERM. `score` is null. The line is retryable unless the reason is a runner bug (`runner_or_argparse`).
 - `skipped` — the task declares `skip` because it cannot run under this isolation (no `gws` mock, stub `gh`). `score` is null. Resume keeps these.
+
+The task timeout starts when the trial acquires an agent slot. Time spent waiting behind `-j` is not counted against it.
 
 `mean_score` averages scored and agent-failed trials. Infra errors and skipped tasks are left out. `wall_clock_seconds` is the sum of per-invocation segments, so time between resumes is not counted. `total_cost_usd` adds known trial costs and the preflight cost; `preflight_cost_usd` is also stored on its own. A turn with tokens but no usage file is backfilled from the stream and marked `cost_status: unknown`, which makes the run cost `partial` instead of pretending the dollars were zero. `leftover_processes` counts only processes still alive about two seconds after `gateway stop`; `killed_processes` names the ones that were SIGKILLed.
 

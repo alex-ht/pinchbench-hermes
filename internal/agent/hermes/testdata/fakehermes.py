@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -147,10 +148,15 @@ def chat(args: list[str], usage_file: str | None) -> int:
 
     emit({"type": "system", "subtype": "init", "model": opts["-m"], "session_id": ""})
 
+    if "single word ok" in query and os.environ.get("FAKE_PREFLIGHT_SLEEP"):
+        time.sleep(float(os.environ["FAKE_PREFLIGHT_SLEEP"]))
     if "single word ok" in query and os.environ.get("FAKE_PREFLIGHT_NO_RESULT") == "1":
         sys.stderr.write("preflight died\n")
         return 143
-    if "PINCH_FAKE_SLEEP" in query:
+    ms = re.search(r"PINCH_FAKE_SLEEP_MS=(\d+)", query)
+    if ms:
+        time.sleep(int(ms.group(1)) / 1000.0)
+    elif "PINCH_FAKE_SLEEP" in query:
         ready = os.environ.get("FAKE_READY", "")
         if ready:
             open(ready, "w", encoding="utf-8").write("ready\n")
