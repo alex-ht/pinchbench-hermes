@@ -1,0 +1,5 @@
+/pinch
+/bin/
+/pinch-results/
+*.test
+*.out

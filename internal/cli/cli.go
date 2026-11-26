@@ -1,0 +1,205 @@
+// Package cli is the pinch command line.
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/alex-ht/pinchbench-hermes/internal/convert"
+	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
+	"github.com/alex-ht/pinchbench-hermes/internal/result"
+	"github.com/alex-ht/pinchbench-hermes/internal/runner"
+	"github.com/alex-ht/pinchbench-hermes/internal/version"
+)
+
+// Main runs the CLI and returns a process exit code.
+func Main(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+	switch args[0] {
+	case "run":
+		return cmdRun(args[1:], stdout, stderr)
+	case "convert":
+		return cmdConvert(args[1:], stdout, stderr)
+	case "merge":
+		return cmdMerge(args[1:], stdout, stderr)
+	case "version", "--version", "-version":
+		fmt.Fprintln(stdout, version.Version)
+		return 0
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, usageText)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usageText)
+		return 2
+	}
+}
+
+func cmdRun(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	agentName := fs.String("agent", "hermes", "agent adapter (only hermes in M1)")
+	model := fs.String("model", "", "model id passed to the agent")
+	provider := fs.String("provider", "openrouter", "model provider")
+	suiteDir := fs.String("suite", "", "path to a suite directory")
+	jobs := fs.Int("j", 1, "parallel trials")
+	trials := fs.Int("trials", 1, "trials per task")
+	shard := fs.String("shard", "0/1", "shard i/N of the expanded trial list")
+	outDir := fs.String("out", "", "results directory (default pinch-results/<timestamp>)")
+	tmpDir := fs.String("tmp", "", "node-local temp root (default $TMPDIR/pinch)")
+	hermesBin := fs.String("hermes-bin", "hermes", "hermes executable")
+	taskList := fs.String("tasks", "", "comma-separated task ids")
+	resume := fs.Bool("resume", true, "skip scored and agent-failed trials already in trials.jsonl; re-run infra errors")
+	python := fs.String("python", "python3", "python used for graders")
+	keepTmp := fs.Bool("keep-tmp", false, "leave trial directories in the temp root")
+	idle := fs.Int("idle-exit", 30, "gateway.unmanaged_idle_exit_seconds written into the trial config")
+	rlimitAS := fs.Uint64("rlimit-as", 8<<30, "RLIMIT_AS in bytes (0 disables)")
+	rlimitNoFile := fs.Uint64("rlimit-nofile", 4096, "RLIMIT_NOFILE (0 disables)")
+	rlimitNProc := fs.Uint64("rlimit-nproc", 512, "RLIMIT_NPROC (0 disables)")
+	rlimitCPU := fs.Uint64("rlimit-cpu", 0, "RLIMIT_CPU seconds (0 disables)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *model == "" || *suiteDir == "" {
+		fmt.Fprintln(stderr, "run requires --model and --suite")
+		fs.Usage()
+		return 2
+	}
+	if *agentName != "hermes" {
+		fmt.Fprintf(stderr, "agent %q is not implemented (M1 supports hermes only)\n", *agentName)
+		return 2
+	}
+	shardIndex, shardCount, err := runner.ParseShard(*shard)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	out := *outDir
+	if out == "" {
+		out = filepath.Join("pinch-results", "run")
+	}
+	var tasks []string
+	if strings.TrimSpace(*taskList) != "" {
+		for _, id := range strings.Split(*taskList, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				tasks = append(tasks, id)
+			}
+		}
+	}
+	cfg := runner.Config{
+		AgentName:  *agentName,
+		Model:      *model,
+		Provider:   *provider,
+		SuiteDir:   *suiteDir,
+		OutDir:     out,
+		TmpDir:     *tmpDir,
+		Jobs:       *jobs,
+		Trials:     *trials,
+		ShardIndex: shardIndex,
+		ShardCount: shardCount,
+		HermesBin:  *hermesBin,
+		TaskIDs:    tasks,
+		Resume:     *resume,
+		Limits: isolate.Limits{
+			AddressSpace: *rlimitAS,
+			CPUSeconds:   *rlimitCPU,
+			NoFile:       *rlimitNoFile,
+			NProc:        *rlimitNProc,
+		},
+		Python:   *python,
+		KeepTmp:  *keepTmp,
+		IdleExit: *idle,
+		Logf: func(format string, args ...any) {
+			fmt.Fprintf(stderr, format+"\n", args...)
+		},
+	}
+	info, err := runner.Run(context.Background(), cfg)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "suite %s\nagent %s %s\nmodel %s provider %s\nscored %d  agent_failed %d  infra_error %d\n",
+		info.SuiteHash, info.Agent.Name, info.Agent.Version, info.Model, info.Provider,
+		info.Summary.Scored, info.Summary.AgentFailed, info.Summary.InfraError)
+	if info.Summary.MeanScore != nil {
+		fmt.Fprintf(stdout, "mean_score %.4f\n", *info.Summary.MeanScore)
+	}
+	fmt.Fprintf(stdout, "results %s\n", out)
+	if info.Summary.InfraError > 0 {
+		return 1
+	}
+	return 0
+}
+
+func cmdConvert(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	upstream := fs.String("from", "", "upstream PinchBench checkout (the repo root that contains tasks/)")
+	out := fs.String("out", "suite/automated", "destination suite directory")
+	only := fs.String("only", "automated", "automated or all")
+	commit := fs.String("commit", "819384ae830492365b8363fc26bc2602e73f216d", "upstream commit recorded in task.toml")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *upstream == "" {
+		fmt.Fprintln(stderr, "convert requires --from")
+		return 2
+	}
+	rep, err := convert.Run(convert.Options{
+		UpstreamDir: *upstream,
+		OutDir:      *out,
+		Only:        *only,
+		Commit:      *commit,
+	})
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "converted %d tasks into %s\n", len(rep.Converted), *out)
+	for _, n := range rep.Notes {
+		fmt.Fprintf(stdout, "  %s: %s\n", n.Task, n.Change)
+	}
+	return 0
+}
+
+func cmdMerge(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("merge", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	out := fs.String("out", "", "directory for the merged run.json and trials.jsonl")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *out == "" || fs.NArg() < 1 {
+		fmt.Fprintln(stderr, "merge requires --out and at least one run directory")
+		return 2
+	}
+	info, err := result.Merge(*out, fs.Args())
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "merged %d directories into %s\nscored %d  agent_failed %d  infra_error %d\n",
+		len(info.Sources), *out, info.Summary.Scored, info.Summary.AgentFailed, info.Summary.InfraError)
+	return 0
+}
+
+const usageText = `pinchbench-hermes — benchmark Hermes Agent
+
+Usage:
+  pinch run --agent hermes --model <model> --suite <dir> [-j N] [--shard i/N]
+  pinch convert --from <upstream checkout> --out suite/automated
+  pinch merge --out <dir> <run-dir>...
+  pinch version
+
+Results are written as run.json plus an append-only trials.jsonl.
+Trial status is scored, agent_failed, or infra_error. Infra errors are
+not scores and are re-run on the next pinch run --resume.
+
+The LLM judge client exists for a later milestone and is not called by run.
+`

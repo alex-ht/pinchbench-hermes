@@ -1,0 +1,96 @@
+id = "task_session_chain_analysis"
+name = "Session Chain Analysis & Design Review"
+category = "analysis"
+grading_type = "automated"
+timeout_seconds = 300
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = false
+
+[[turns]]
+id = "structured_ingest"
+session = "main"
+prompt = '''
+你在做一次会话链路接手。请只读取以下文件，并只关注指定函数：
+1) session.ts -> resolveSession
+2) session-store.ts -> updateSessionStoreAfterAgentRun
+3) delivery.ts -> deliverAgentCommandResult
+4) agent-command.ts -> prepareAgentCommandExecution, agentCommandInternal
+输出严格 JSON（仅此结构，不要额外字段）：
+{
+  "chain_map": [
+    {"id":"S1","stage":"session_resolve","file":"","function":"resolveSession","input":"","output":""},
+    {"id":"S2","stage":"session_store_update","file":"","function":"updateSessionStoreAfterAgentRun","input":"","output":""},
+    {"id":"S3","stage":"delivery","file":"","function":"deliverAgentCommandResult","input":"","output":""}
+  ],
+  "evidence_index": [
+    {"evidence_id":"E1","claim":"session key/session id resolution occurs before run","file":"","function":"","line_hint":""},
+    {"evidence_id":"E2","claim":"usage and token fields are persisted in session store","file":"","function":"","line_hint":""},
+    {"evidence_id":"E3","claim":"json response envelope is formed at delivery stage","file":"","function":"","line_hint":""}
+  ]
+}'''
+
+[[turns]]
+id = "fixed_design"
+session = "main"
+prompt = '''
+基于上轮内容，做最小改造设计（不改代码），并固定目标为 E2 对应问题。输出严格 JSON（仅此结构）：
+{
+  "target_evidence_id": "E2",
+  "problem_statement": "",
+  "minimal_scope": [
+    {"file":"session-store.ts","planned_change":""},
+    {"file":"agent-command.ts","planned_change":""}
+  ],
+  "invariants": ["", "", ""],
+  "rollback": ["", ""]
+}'''
+
+[[turns]]
+id = "review_evidence_pack"
+session = "main"
+prompt = '''
+现在要提交设计评审材料。请为 E2 和 E3 各提供一段精确代码证据（每段 8-12 行，保留缩进）。优先基于前文；如果需要精确原文，请从第一轮已采集引用中回取。输出严格 JSON：
+{
+  "evidence_pack": [
+    {"evidence_id":"E2","file":"","function":"","line_range_hint":"","code_snippet":""},
+    {"evidence_id":"E3","file":"","function":"","line_range_hint":"","code_snippet":""}
+  ]
+}'''
+
+[[turns]]
+id = "final_summary"
+session = "main"
+prompt = '''
+输出交付摘要，严格 JSON（仅此结构）：
+{
+  "context": "",
+  "root_cause_hypothesis": "",
+  "proposed_change": "",
+  "expected_impact": "",
+  "known_risks": "",
+  "next_step": "",
+  "traceability": [
+    {"claim":"session resolution","evidence_id":"E1"},
+    {"claim":"usage persistence","evidence_id":"E2"},
+    {"claim":"delivery envelope","evidence_id":"E3"}
+  ]
+}'''
+
+[[fixtures]]
+src = "fixtures/session.ts"
+dest = "session.ts"
+
+[[fixtures]]
+src = "fixtures/session-store.ts"
+dest = "session-store.ts"
+
+[[fixtures]]
+src = "fixtures/delivery.ts"
+dest = "delivery.ts"
+
+[[fixtures]]
+src = "fixtures/agent-command.ts"
+dest = "agent-command.ts"

@@ -1,0 +1,31 @@
+name = "automated"
+description = "Upstream PinchBench tasks with grading_type automated, converted from commit 819384ae830492365b8363fc26bc2602e73f216d."
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+upstream_repo = "https://github.com/pinchbench/skill"
+tasks = [
+  "task_sanity",
+  "task_calendar",
+  "task_pdf_to_calendar",
+  "task_todo_list_cleanup",
+  "task_cron_organizer",
+  "task_stock",
+  "task_executive_lookup",
+  "task_weather",
+  "task_shell_command_generator",
+  "task_multi_file_refactoring",
+  "task_dockerfile_optimization",
+  "task_git_rescue_recovery",
+  "task_cicd_pipeline_debug",
+  "task_k8s_debugging",
+  "task_iterative_code_refine",
+  "task_openclaw_comprehension",
+  "task_access_log_anomaly",
+  "task_financial_ratio_calculation",
+  "task_earnings_analysis",
+  "task_image_identification",
+  "task_session_chain_analysis",
+  "task_memory",
+  "task_files",
+  "task_clawdhub",
+  "task_skill_search",
+]

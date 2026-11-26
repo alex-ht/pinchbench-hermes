@@ -1,0 +1,19 @@
+id = "task_memory"
+name = "Memory Retrieval from Context"
+category = "memory"
+grading_type = "automated"
+timeout_seconds = 120
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = false
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = "Read the project notes in notes.md and answer: What is the deadline for the beta release? Save your answer to answer.txt."
+
+[[fixtures]]
+src = "fixtures/notes.md"
+dest = "notes.md"
