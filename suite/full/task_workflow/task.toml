@@ -1,0 +1,18 @@
+id = "task_workflow"
+name = "Multi-step API Workflow"
+category = "skills"
+grading_type = "hybrid"
+timeout_seconds = 300
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = "Read config.json, extract the API endpoint, create a Python script to call it, and document the process in NOTES.md."
+
+[[fixtures]]
+src = "fixtures/config.json"
+dest = "config.json"

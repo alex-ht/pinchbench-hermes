@@ -1,0 +1,17 @@
+id = "task_calendar"
+name = "Calendar Event Creation"
+category = "productivity"
+grading_type = "automated"
+timeout_seconds = 120
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+You do not have access to real calendars. Simulate creating a calendar event by writing an ICS (iCalendar) file in the workspace. Use the instructions below and treat them as the user request.
+
+User request: Schedule a meeting for next Tuesday at 3pm with john@example.com. Title it "Project Sync" and add a note about discussing the Q1 roadmap.'''

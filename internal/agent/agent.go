@@ -19,6 +19,7 @@ const (
 	StatusScored      = "scored"
 	StatusAgentFailed = "agent_failed"
 	StatusInfraError  = "infra_error"
+	StatusSkipped     = "skipped"
 )
 
 // TurnOutcome is the classification of a single agent turn.

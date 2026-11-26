@@ -1,0 +1,37 @@
+id = "task_log_mapreduce_timeline"
+name = "MapReduce Log - Job Timeline Visualization"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Hadoop MapReduce application log at `mapreduce.log` and create a detailed timeline visualization of the entire job execution. Show all major events in chronological order.
+
+Your output should include:
+
+1. **Event Timeline**: A chronological list of every significant event with timestamp, including:
+   - Job initialization events
+   - Container allocations
+   - Task starts and completions
+   - Errors and warnings
+   - Reduce phase start
+   - Job completion
+2. **Phase Diagram**: Divide the job into phases (initialization, map phase, shuffle, reduce phase, cleanup) with start/end times and durations
+3. **Gantt-Style Task View**: Show each task (m_000000 through m_000009, r_000000) with approximate start and end times in a text-based timeline
+4. **Critical Events**: Highlight the most impactful events (errors, retries, job state transitions)
+5. **Concurrency Analysis**: At each point in time, how many tasks were running in parallel?
+
+Write the report to `mapreduce_timeline.md` as a well-structured markdown document with ASCII/text-based visualizations.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/mapreduce.log"
+dest = "mapreduce.log"

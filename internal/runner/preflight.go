@@ -14,14 +14,17 @@ import (
 
 // preflight runs one cheap turn before the suite. Provider and model errors
 // abort the run so every task does not fail the same way.
-func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Adapter, runTmp string) error {
+func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Adapter, runTmp string) (*agent.Usage, error) {
+	if cfg.SkipPreflight {
+		return nil, nil
+	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("preflight interrupted: %w", ctx.Err())
+		return nil, fmt.Errorf("preflight interrupted: %w", ctx.Err())
 	}
 	id := "preflight-" + randomID()
 	env, err := iso.Prepare(ctx, id, runTmp)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.RemoveAll(env.Root)
 	tsk := task.Task{
@@ -36,7 +39,7 @@ func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Ad
 	}
 	tr := &agent.Trial{ID: id, Task: tsk, Env: env, Started: time.Now().UTC()}
 	if err := ad.Prepare(ctx, tr); err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -46,25 +49,16 @@ func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Ad
 	res, err := ad.RunTurn(ctx, tr, tsk.Turns[0], 0, 60*time.Second)
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("preflight interrupted: %w", err)
+			return res.Usage, fmt.Errorf("preflight interrupted: %w", err)
 		}
-		return fmt.Errorf("preflight: %w", err)
+		return res.Usage, fmt.Errorf("preflight: %w", err)
 	}
-	if abortPreflight(res.Outcome) {
+	if res.Outcome.Class != "completed" {
 		detail := strings.TrimSpace(res.Text)
 		if detail == "" {
 			detail = res.Outcome.Reason
 		}
-		return fmt.Errorf("preflight failed (%s): %s", res.Outcome.Reason, detail)
+		return res.Usage, fmt.Errorf("preflight failed (%s): %s", res.Outcome.Reason, detail)
 	}
-	return nil
-}
-
-func abortPreflight(o agent.TurnOutcome) bool {
-	switch o.Reason {
-	case "http_400", "http_401", "http_403", "http_404", "gateway_start_failed":
-		return true
-	default:
-		return false
-	}
+	return res.Usage, nil
 }

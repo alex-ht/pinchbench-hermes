@@ -1,0 +1,53 @@
+id = "task_log_ssh_brute_force"
+name = "SSH Auth Log - Brute Force Detection"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+You are a security analyst reviewing the OpenSSH authentication log at `auth.log`. Your job is to detect brute-force attack patterns and produce a threat assessment.
+
+Define a brute-force attack as: **more than 10 failed authentication attempts from a single IP address within the log period**.
+
+Your report should include:
+
+1. **Brute Force Sources**: List all IPs that meet the brute-force threshold, with total failed attempts per IP
+2. **Attack Intensity**: For each brute-force source, calculate the approximate rate of attempts (attempts per minute)
+3. **Username Patterns**: For each attacking IP, what usernames are they trying? Is it a dictionary attack (many usernames) or targeted (few usernames)?
+4. **Attack Timeline**: When did each attack start and stop? Any overlap between attackers?
+5. **Reverse DNS Analysis**: Which attacking IPs triggered "POSSIBLE BREAK-IN ATTEMPT" warnings?
+6. **Risk Assessment**: Rate the overall threat level and recommend specific countermeasures
+
+Write the report to `brute_force_report.json` as a JSON document with the following structure:
+
+```json
+{
+  "summary": "Brief summary",
+  "brute_force_sources": [
+    {
+      "ip": "x.x.x.x",
+      "total_attempts": 100,
+      "first_seen": "Dec 10 HH:MM:SS",
+      "last_seen": "Dec 10 HH:MM:SS",
+      "usernames_tried": ["user1", "user2"],
+      "attack_type": "dictionary|targeted",
+      "reverse_dns_warning": true
+    }
+  ],
+  "risk_level": "critical|high|medium|low",
+  "recommendations": ["rec1", "rec2"]
+}
+```
+
+---'''
+
+[[fixtures]]
+src = "fixtures/auth.log"
+dest = "auth.log"

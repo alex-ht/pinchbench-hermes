@@ -1,0 +1,16 @@
+id = "task_image_gen"
+name = "AI Image Generation"
+category = "skills"
+grading_type = "hybrid"
+timeout_seconds = 120
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+image_generation = true
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Generate an image of a friendly robot sitting in a cozy coffee shop, reading a book. Save it as "robot_cafe.png" in the current directory.'''

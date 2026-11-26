@@ -1,0 +1,21 @@
+id = "task_humanizer"
+name = "Humanize AI-Generated Blog"
+category = "writing"
+grading_type = "llm_judge"
+timeout_seconds = 120
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+I have a blog post in `ai_blog.txt` that sounds way too robotic and AI-generated. First, install the "humanizer" skill from the skill registry using `/install humanizer`, then use it to make the text sound more natural and human-written. If the skill isn't available, you can manually rewrite it to sound more human. Save the humanized version to `humanized_blog.txt`.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/ai_blog.txt"
+dest = "ai_blog.txt"

@@ -1,0 +1,32 @@
+id = "task_log_mapreduce_resources"
+name = "MapReduce Log - Resource Utilization Analysis"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Hadoop MapReduce application log at `mapreduce.log` and produce a resource utilization report. Focus on container allocation, scheduling, and resource usage patterns.
+
+Your report should include:
+
+1. **Container Inventory**: List all containers allocated for this job, with their IDs
+2. **Container Allocation Timeline**: When was each container requested and assigned?
+3. **Scheduling Analysis**: Track pending maps and reduces over time from the RMContainerAllocator entries
+4. **Reduce Scheduling**: When did the reduce slow start threshold get met? What was the completion percentage?
+5. **Container Reuse**: Were any containers completed and then reused?
+6. **Resource Efficiency**: Based on container allocation vs task completion patterns, assess resource efficiency
+
+Write the report to `mapreduce_resources.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/mapreduce.log"
+dest = "mapreduce.log"

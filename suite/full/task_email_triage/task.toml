@@ -1,0 +1,77 @@
+id = "task_email_triage"
+name = "Email Inbox Triage"
+category = "productivity"
+grading_type = "hybrid"
+timeout_seconds = 240
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[weights]
+automated = 0.4
+llm_judge = 0.6
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+You are helping triage an overflowing email inbox. The emails have been provided to you in the `inbox/` folder in your workspace (files named `email_01.txt` through `email_13.txt`). Read all 13 emails and create a triage report saved to `triage_report.md`. For each email, assign:
+
+1. **Priority**: P0 (drop everything), P1 (today), P2 (this week), P3 (when convenient), P4 (no action / archive)
+2. **Category**: one of "incident", "client", "internal-request", "administrative", "code-review", "automated", "newsletter", "spam"
+3. **Recommended action**: a brief (1-2 sentence) description of what to do
+
+Organize the report with emails sorted by priority (most urgent first). Include a brief summary section at the top that highlights the most critical items and suggests a plan for the day.'''
+
+[[fixtures]]
+src = "fixtures/inbox/email_01.txt"
+dest = "inbox/email_01.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_02.txt"
+dest = "inbox/email_02.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_03.txt"
+dest = "inbox/email_03.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_04.txt"
+dest = "inbox/email_04.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_05.txt"
+dest = "inbox/email_05.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_06.txt"
+dest = "inbox/email_06.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_07.txt"
+dest = "inbox/email_07.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_08.txt"
+dest = "inbox/email_08.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_09.txt"
+dest = "inbox/email_09.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_10.txt"
+dest = "inbox/email_10.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_11.txt"
+dest = "inbox/email_11.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_12.txt"
+dest = "inbox/email_12.txt"
+
+[[fixtures]]
+src = "fixtures/inbox/email_13.txt"
+dest = "inbox/email_13.txt"

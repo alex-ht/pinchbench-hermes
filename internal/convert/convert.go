@@ -94,6 +94,8 @@ type doc struct {
 	Criteria    string
 	Notes       string
 	Grader      string
+	JudgeRubric string
+	Weights     map[string]string
 	Files       []wsFile
 	Sessions    []sessionTurn
 	Multi       bool
@@ -183,6 +185,16 @@ func parseTask(raw string) (doc, error) {
 	d.Criteria = strings.TrimSpace(sections["Grading Criteria"])
 	d.Notes = strings.TrimSpace(sections["Additional Notes"])
 	d.Grader = extractPython(sections["Automated Checks"])
+	d.JudgeRubric = strings.TrimSpace(sections["LLM Judge Rubric"])
+	if weights, ok := node.Child("grading_weights"); ok && weights.Kind == "map" {
+		d.Weights = map[string]string{}
+		for _, k := range weights.Keys {
+			child := weights.Map[k]
+			if child.Kind == "scalar" {
+				d.Weights[k] = child.Value
+			}
+		}
+	}
 	if d.ID == "" {
 		return doc{}, fmt.Errorf("missing id")
 	}
@@ -254,10 +266,27 @@ func writeTask(opt Options, assets string, id string, d doc) ([]Note, error) {
 	fmt.Fprintf(&b, "timeout_seconds = %s\n", d.Timeout)
 	fmt.Fprintf(&b, "grader_timeout_seconds = 60\n")
 	fmt.Fprintf(&b, "upstream_commit = %s\n", tomlutil.Quote(opt.Commit))
+	if reason, skip := skipReason(d.ID); skip {
+		fmt.Fprintf(&b, "skip = true\n")
+		fmt.Fprintf(&b, "skip_reason = %s\n", tomlutil.Quote(reason))
+		notes = append(notes, Note{Task: id, Change: "skipped under Hermes: " + reason})
+	}
+	if len(d.Weights) > 0 {
+		fmt.Fprintf(&b, "\n[weights]\n")
+		for _, key := range []string{"automated", "llm_judge"} {
+			if v, ok := d.Weights[key]; ok {
+				fmt.Fprintf(&b, "%s = %s\n", key, v)
+			}
+		}
+	} else if d.GradingType == "hybrid" {
+		notes = append(notes, Note{Task: id, Change: "no grading_weights in upstream frontmatter; runner uses 50/50"})
+	}
 	fmt.Fprintf(&b, "\n[capabilities]\n")
-	// Network is recorded, not enforced. Research tasks need it; file tasks do not.
-	network := needsNetwork(d.ID)
-	fmt.Fprintf(&b, "network = %t\n", network)
+	for _, key := range []string{"network", "browser", "image_generation", "vision", "gws", "github", "credentials"} {
+		if inferCapability(d, key) {
+			fmt.Fprintf(&b, "%s = true\n", key)
+		}
+	}
 
 	turns := d.Sessions
 	if len(turns) == 0 {
@@ -310,10 +339,12 @@ func writeTask(opt Options, assets string, id string, d doc) ([]Note, error) {
 	if err := os.WriteFile(filepath.Join(dir, "task.toml"), []byte(b.String()), 0o644); err != nil {
 		return nil, err
 	}
-	grader, gnotes := rewriteGrader(id, d.Grader)
-	notes = append(notes, gnotes...)
-	if err := os.WriteFile(filepath.Join(dir, "grader.py"), []byte(grader), 0o644); err != nil {
-		return nil, err
+	if strings.TrimSpace(d.Grader) != "" {
+		grader, gnotes := rewriteGrader(id, d.Grader)
+		notes = append(notes, gnotes...)
+		if err := os.WriteFile(filepath.Join(dir, "grader.py"), []byte(grader), 0o644); err != nil {
+			return nil, err
+		}
 	}
 	rubric := "# " + d.Name + "\n\n"
 	if d.Expected != "" {
@@ -323,7 +354,12 @@ func writeTask(opt Options, assets string, id string, d doc) ([]Note, error) {
 		rubric += "## Grading Criteria\n\n" + d.Criteria + "\n\n"
 	}
 	if d.Notes != "" {
-		rubric += "## Additional Notes\n\n" + d.Notes + "\n"
+		rubric += "## Additional Notes\n\n" + d.Notes + "\n\n"
+	}
+	if d.JudgeRubric != "" {
+		rubric += "## LLM Judge Rubric\n\n" + d.JudgeRubric + "\n"
+	} else if d.GradingType == "hybrid" || d.GradingType == "llm_judge" {
+		notes = append(notes, Note{Task: id, Change: "no LLM Judge Rubric section; the judge uses Grading Criteria"})
 	}
 	if err := os.WriteFile(filepath.Join(dir, "rubric.md"), []byte(rubric), 0o644); err != nil {
 		return nil, err
@@ -341,6 +377,47 @@ func sessionName(t sessionTurn) string {
 	return "main"
 }
 
+func skipReason(id string) (string, bool) {
+	switch id {
+	case "task_gws_email_triage", "task_gws_cross_service", "task_gws_task_management":
+		return "requires the gws CLI and an fws Google Workspace mock, which pinch trials do not provision", true
+	case "task_gh_issue_triage":
+		return "requires gh against a provisioned GitHub repository (testuser/my-project); pinch puts a stub gh on PATH so the task cannot succeed", true
+	default:
+		return "", false
+	}
+}
+
+func inferCapability(d doc, key string) bool {
+	blob := strings.ToLower(d.Prompt + "\n" + d.Name + "\n" + d.Category + "\n" + d.Expected)
+	switch key {
+	case "network":
+		if needsNetwork(d.ID) || d.Category == "research" {
+			return true
+		}
+		for _, phrase := range []string{"https://", "http://", "web search", "search the web", "polymarket", "current stock", "look up"} {
+			if strings.Contains(blob, phrase) {
+				return true
+			}
+		}
+		return false
+	case "image_generation":
+		return d.ID == "task_image_gen" || strings.Contains(blob, "generate_image") || strings.Contains(blob, "image generation")
+	case "vision":
+		return d.ID == "task_image_identification"
+	case "browser":
+		return d.ID == "task_browser_automation" || d.ID == "task_playwright_e2e" || strings.Contains(blob, "playwright")
+	case "gws":
+		return strings.HasPrefix(d.ID, "task_gws_")
+	case "github":
+		return d.ID == "task_gh_issue_triage"
+	case "credentials":
+		return strings.HasPrefix(d.ID, "task_gws_") || d.ID == "task_gh_issue_triage"
+	default:
+		return false
+	}
+}
+
 func needsNetwork(id string) bool {
 	switch id {
 	case "task_stock", "task_earnings_analysis", "task_executive_lookup", "task_weather", "task_openclaw_comprehension":
@@ -355,8 +432,8 @@ func writeSuite(opt Options, ids []string) error {
 	name := "automated"
 	desc := "Upstream PinchBench tasks with grading_type automated, converted from commit " + opt.Commit + "."
 	if opt.Only == "all" {
-		name = "all"
-		desc = "All upstream PinchBench tasks converted from commit " + opt.Commit + "."
+		name = "full"
+		desc = "All upstream PinchBench tasks converted from commit " + opt.Commit + ". Tasks that cannot run under Hermes are marked skip rather than omitted."
 	}
 	fmt.Fprintf(&b, "name = %s\n", tomlutil.Quote(name))
 	fmt.Fprintf(&b, "description = %s\n", tomlutil.Quote(desc))
@@ -457,6 +534,23 @@ func rewriteGrader(id, code string) (string, []Note) {
 		code = pinchNowHelper + "\n" + code
 		notes = append(notes, Note{Task: id, Change: "datetime.now() replaced with ctx.run_started_at (UTC, fixed for the trial)"})
 	}
+	if strings.Contains(code, "date.today()") {
+		code = strings.ReplaceAll(code, "date.today()", "_pinch_today(ctx)")
+		if !strings.Contains(code, "def _pinch_now(") {
+			code = pinchNowHelper + "\n" + code
+		}
+		code = pinchTodayHelper + "\n" + code
+		notes = append(notes, Note{Task: id, Change: "date.today() replaced with the date of ctx.run_started_at"})
+	}
+	if id == "task_image_gen" {
+		code = strings.Replace(code, `params = item.get("params", {})`, `params = item.get("params") or item.get("arguments") or item.get("input") or {}`, 1)
+		code = strings.Replace(code, `["generate_image", "generateImage", "image_generation"]`, `["generate_image", "generateImage", "image_generation", "image_generate", "image"]`, 1)
+		notes = append(notes, Note{Task: id, Change: "image tool check also accepts Hermes image_generate and argument maps"})
+	}
+	if id == "task_market_research" {
+		code = strings.Replace(code, `["execute_command", "executecommand"]`, `["execute_command", "executecommand", "terminal", "exec"]`, 1)
+		notes = append(notes, Note{Task: id, Change: "web-search check also treats Hermes terminal/exec as a command tool"})
+	}
 	dateImport := regexp.MustCompile(`(?m)^[ \t]*from datetime import date[ \t]*\n`)
 	if dateImport.MatchString(code) && !regexp.MustCompile(`\bdate\.`).MatchString(code) {
 		code = dateImport.ReplaceAllString(code, "")
@@ -485,6 +579,11 @@ func rewriteGrader(id, code string) (string, []Note) {
 	code = strings.TrimRight(code, "\n") + "\n\n" + graderMain
 	return code, notes
 }
+
+const pinchTodayHelper = `def _pinch_today(ctx):
+    """Calendar date frozen by the runner."""
+    return _pinch_now(ctx).date()
+`
 
 const pinchNowHelper = `def _pinch_now(ctx):
     """Clock frozen by the runner. Graders must not call datetime.now()."""

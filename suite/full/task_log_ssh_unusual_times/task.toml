@@ -1,0 +1,32 @@
+id = "task_log_ssh_unusual_times"
+name = "SSH Auth Log - Unusual Hour Login Detection"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the OpenSSH authentication log at `auth.log` and identify login activity occurring at unusual hours. Assume normal business hours are 08:00–18:00 local server time.
+
+Your report should include:
+
+1. **Hourly Distribution**: Count of authentication events per hour
+2. **Off-Hours Activity**: All authentication events occurring before 08:00 or after 18:00
+3. **Early Morning Analysis**: Detailed breakdown of events between 06:00–08:00 (the earliest in the log)
+4. **Successful Logins Timing**: When did the successful login(s) occur? During business hours or not?
+5. **Attack Timing Patterns**: Do attackers prefer certain hours? Is there a pattern?
+6. **Temporal Risk Assessment**: Based on timing patterns, what times should be monitored most closely?
+
+Write the report to `unusual_hours_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/auth.log"
+dest = "auth.log"

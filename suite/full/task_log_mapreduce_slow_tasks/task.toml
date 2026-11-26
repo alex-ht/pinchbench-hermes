@@ -1,0 +1,32 @@
+id = "task_log_mapreduce_slow_tasks"
+name = "MapReduce Log - Slow Task Identification"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Hadoop MapReduce application log at `mapreduce.log` and identify which map and reduce tasks were slowest. Compare task completion times to find stragglers.
+
+Your report should include:
+
+1. **Task Completion Times**: For each completed task, calculate the time from container assignment to task completion
+2. **Fastest vs Slowest**: Identify the fastest and slowest map tasks, and the reduce task timing
+3. **Straggler Analysis**: Are there any tasks that took significantly longer than average? Quantify the deviation
+4. **Retry Impact**: For tasks that were retried (attempt > 0), how did the retry time compare to the original?
+5. **Reduce Phase Timing**: When did the reduce task start relative to map completions? How long did it take?
+6. **Bottleneck Identification**: What was the critical path? Which task(s) determined the overall job duration?
+
+Write the report to `slow_tasks_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/mapreduce.log"
+dest = "mapreduce.log"

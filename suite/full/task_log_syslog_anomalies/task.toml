@@ -1,0 +1,32 @@
+id = "task_log_syslog_anomalies"
+name = "Linux Syslog - Anomaly Detection"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Linux syslog at `syslog.log` and identify anomalous or suspicious entries. The log is from a server named "combo" running a Linux 2.6 kernel, covering several months of activity.
+
+Your report should include:
+
+1. **Log Overview**: Total entries, date range, top services by volume
+2. **Security Anomalies**: Entries that indicate potential attacks, exploits, or unauthorized access attempts
+3. **Format String Attack Detection**: Look for entries with unusual binary content or exploit payloads in service input
+4. **FTP Anomalies**: The log has heavy FTP traffic — identify any suspicious FTP connection patterns (bursts, unusual sources)
+5. **rpc.statd Exploitation**: Check for rpc.statd gethostbyname errors with malformed hostnames (buffer overflow attempts)
+6. **Anomaly Summary**: Rank the top 5 most concerning anomalies with severity and evidence
+
+Write the report to `syslog_anomalies.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/syslog.log"
+dest = "syslog.log"

@@ -1,0 +1,25 @@
+id = "task_meeting_council_upcoming"
+name = "Tampa City Council – Extract Upcoming Events and Deadlines"
+category = "meeting_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[weights]
+automated = 0.5
+llm_judge = 0.5
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+I have a transcript of the Tampa City Council meeting held on April 2, 2026 in `transcript.md`. Please produce `upcoming_events.md` listing all upcoming events, deadlines, and future dates chronologically. Include date, event, responsible party, and status (confirmed/proposed/tentative). End with a **"What to watch"** highlights section.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/transcript.md"
+dest = "transcript.md"

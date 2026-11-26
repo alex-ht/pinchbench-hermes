@@ -1,0 +1,17 @@
+id = "task_financial_ratio_calculation"
+name = "Financial Ratio Calculation"
+category = "analysis"
+grading_type = "automated"
+timeout_seconds = 240
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Calculate the inventory turnover ratio for U.S. Steel for fiscal year 2024.
+
+Research the necessary financial figures, perform the calculation, and save the result to `us_steel_inventory_turnover.txt`. Include the formula, the values you used, and the final ratio.'''

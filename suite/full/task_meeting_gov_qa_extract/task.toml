@@ -1,0 +1,35 @@
+id = "task_meeting_gov_qa_extract"
+name = "NASA UAP Hearing Q&A Extraction"
+category = "meeting_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[weights]
+automated = 0.5
+llm_judge = 0.5
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+I have a transcript file `transcript.md` from NASA's first public meeting on Unidentified Anomalous Phenomena (UAPs/UFOs). The meeting included multiple presentations followed by Q&A exchanges between panelists and presenters, as well as a curated public Q&A session.
+
+Please read the transcript and extract all question-and-answer exchanges into a file called `qa_exchanges.md`. For each exchange, include:
+
+- **Questioner** (name and role if known)
+- **Respondent** (name and role if known)
+- **Topic** (brief label, e.g., "Data calibration", "Sensor limitations")
+- **Question** (summarized or quoted)
+- **Answer** (summarized key points)
+
+Organize the exchanges chronologically. Separate the panel-to-presenter Q&A from the curated public Q&A session that occurred later in the meeting. Number each exchange sequentially.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/transcript.md"
+dest = "transcript.md"

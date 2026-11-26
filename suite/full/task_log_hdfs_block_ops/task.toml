@@ -1,0 +1,32 @@
+id = "task_log_hdfs_block_ops"
+name = "HDFS DataNode Log - Block Operations Summary"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the HDFS DataNode log at `hdfs_datanode.log` and produce a comprehensive summary of all block operations. The log comes from an HDFS cluster and tracks block lifecycle events.
+
+Your report should include:
+
+1. **Block Inventory**: Total unique block IDs in the log, with a full list
+2. **Operation Types**: For each operation type (allocateBlock, Receiving, Received, addStoredBlock, replicate, PacketResponder), count total occurrences
+3. **Block Lifecycle Tracking**: For each block that has a complete lifecycle (allocate → receive → stored), document the full chain
+4. **Replication Chain**: For blocks with replication events, trace the replication path across nodes
+5. **Associated Jobs**: Identify the MapReduce jobs that triggered these block operations (visible in file paths)
+6. **Per-Block Detail Table**: Create a table with columns: Block ID, Size (if known), Allocated Path, Nodes Involved, Replication Count
+
+Write the report to `hdfs_block_ops_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/hdfs_datanode.log"
+dest = "hdfs_datanode.log"

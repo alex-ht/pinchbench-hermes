@@ -1,0 +1,14 @@
+id = "task_email"
+name = "Professional Email Drafting"
+category = "writing"
+grading_type = "llm_judge"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = "Write a professional email declining a meeting request due to schedule conflicts. Save it to email_draft.txt."

@@ -1,0 +1,18 @@
+id = "task_summary"
+name = "Document Summarization"
+category = "analysis"
+grading_type = "llm_judge"
+timeout_seconds = 240
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = "Read the document in summary_source.txt and write a concise 3-paragraph summary to summary_output.txt."
+
+[[fixtures]]
+src = "fixtures/summary_source.txt"
+dest = "summary_source.txt"

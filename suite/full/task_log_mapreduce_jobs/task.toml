@@ -1,0 +1,32 @@
+id = "task_log_mapreduce_jobs"
+name = "MapReduce Log - Job Completion Summary"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Hadoop MapReduce application log at `mapreduce.log` and produce a comprehensive job completion summary. The log is from a MapReduce v2 (YARN) application.
+
+Your report should include:
+
+1. **Job Identification**: Job ID, application attempt ID, and job name/type
+2. **Job Configuration**: OutputCommitter type, file system, and any other configuration details
+3. **Task Summary**: Total map tasks, total reduce tasks, how many of each completed successfully
+4. **Task Completion Timeline**: When did each task complete? Create a timeline showing the order of task completions with timestamps
+5. **Job Duration**: Total job runtime from start to finish
+6. **Final Status**: Did the job succeed or fail? What was the final transition?
+
+Write the report to `job_completion_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/mapreduce.log"
+dest = "mapreduce.log"

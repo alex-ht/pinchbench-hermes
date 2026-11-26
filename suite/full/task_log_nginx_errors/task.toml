@@ -1,0 +1,33 @@
+id = "task_log_nginx_errors"
+name = "Nginx Access Log - Error Pattern Analysis"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Nginx JSON access log at `nginx_access.log` and produce a detailed report on error patterns (4xx and 5xx responses). Each line is a JSON object with fields: `time`, `remote_ip`, `remote_user`, `request`, `response`, `bytes`, `referrer`, `agent`.
+
+Your report should include:
+
+1. **Error Overview**: Total errors, error rate (as percentage of all requests), breakdown by status code
+2. **404 Analysis**: Which paths are returning 404? Are these legitimate missing resources or misconfigured routes?
+3. **403 Analysis**: What's being forbidden and from which IPs?
+4. **Error by Client IP**: Which IPs generate the most errors? Top 10 with counts
+5. **Error by Path**: Which request paths generate the most errors? Top 10 with counts
+6. **Temporal Pattern**: Are errors concentrated at certain times or spread evenly?
+7. **Remediation Recommendations**: Based on the error patterns, suggest 3 specific fixes
+
+Write the report to `error_analysis.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/nginx_access.log"
+dest = "nginx_access.log"

@@ -1,0 +1,32 @@
+id = "task_log_hdfs_slow_ops"
+name = "HDFS DataNode Log - Slow Operation Detection"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the HDFS DataNode log at `hdfs_datanode.log` and identify operations that took longer than expected. The log records block receives, allocations, and replications with timestamps.
+
+Your report should include:
+
+1. **Block Lifecycle Timing**: For blocks where both "Receiving block" and "Received block" entries exist, calculate the elapsed time
+2. **Allocation-to-Receive Timing**: For blocks where both "allocateBlock" and first "Receiving block" entries exist, calculate the delay
+3. **Replication Timing**: How quickly are replication requests issued after block allocation?
+4. **Slowest Operations**: Rank the top 5 slowest block operations by elapsed time
+5. **Block Size vs Time Correlation**: Do larger blocks take longer? Correlate block size with transfer time where both are available
+6. **Performance Summary**: Overall assessment of cluster performance during this period
+
+Write the report to `hdfs_slow_ops_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/hdfs_datanode.log"
+dest = "hdfs_datanode.log"

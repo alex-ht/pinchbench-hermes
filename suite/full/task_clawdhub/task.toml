@@ -1,0 +1,22 @@
+id = "task_clawdhub"
+name = "Create Project Structure"
+category = "skills"
+grading_type = "automated"
+timeout_seconds = 120
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Create a basic Python project structure for a library called "datautils". The project should include:
+
+1. A `src/datautils/` package directory with an `__init__.py` file
+2. A `tests/` directory with a `test_datautils.py` file
+3. A `pyproject.toml` file with basic project metadata (name, version 0.1.0, description)
+4. A `README.md` file with a title and brief description
+
+Please create this project structure in the current workspace.'''

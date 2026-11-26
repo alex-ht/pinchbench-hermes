@@ -1,0 +1,21 @@
+id = "task_polymarket_briefing"
+name = "Polymarket + News Briefing"
+category = "Research"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = true
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Fetch the top 3 trending prediction markets from Polymarket (polymarket.com) right now. For each market, find a related recent news story (from the last 48 hours) that explains why people are betting on it.
+
+Save the result as `polymarket_briefing.md` with the format:
+
+```
+# Polymarket Briefing — {today's date}'''

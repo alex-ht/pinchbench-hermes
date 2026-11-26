@@ -1,0 +1,25 @@
+id = "task_meeting_council_budget"
+name = "Tampa City Council – Extract Budget Discussions"
+category = "meeting_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[weights]
+automated = 0.5
+llm_judge = 0.5
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+I have a transcript of the Tampa City Council meeting held on April 2, 2026 in `transcript.md`. Please produce `budget_report.md` extracting all budget-related discussions with dollar amounts, context, council actions, and concerns. Include a **financial summary** at the end.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/transcript.md"
+dest = "transcript.md"

@@ -343,6 +343,111 @@ func TestGraderTimeoutIsInfra(t *testing.T) {
 	_ = time.Second
 }
 
+func TestPreflightAbortsOnNoResult(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeMiniSuite(t, suiteDir)
+	out := filepath.Join(root, "out")
+	_, err := Run(context.Background(), Config{
+		Model: "google/gemma-4-26b-a4b-it", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3",
+		ExtraEnv: map[string]string{"FAKE_PREFLIGHT_NO_RESULT": "1"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "preflight failed") || !strings.Contains(err.Error(), "no_result") {
+		t.Fatalf("err %v", err)
+	}
+	_, err = Run(context.Background(), Config{
+		Model: "google/gemma-4-26b-a4b-it", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: filepath.Join(root, "out2"), TmpDir: filepath.Join(root, "tmp2"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3", SkipPreflight: true,
+		ExtraEnv: map[string]string{"FAKE_PREFLIGHT_NO_RESULT": "1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVersionProbeFailureAborts(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeMiniSuite(t, suiteDir)
+	_, err := Run(context.Background(), Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: filepath.Join(root, "out"), TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3",
+		ExtraEnv: map[string]string{"FAKE_VERSION_FAIL": "1"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "version probe") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestWallClockIgnoresResumeGap(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeMiniSuite(t, suiteDir)
+	out := filepath.Join(root, "out")
+	info, err := Run(context.Background(), Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Resume: true, Python: "python3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := info.WallClockSeconds
+	// Pretend the first run started long ago. Resume must not count the gap.
+	saved, err := result.ReadRun(filepath.Join(out, "run.json"))
+	if err != nil || saved == nil {
+		t.Fatal(err)
+	}
+	saved.StartedAt = time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
+	if err := result.WriteRun(filepath.Join(out, "run.json"), *saved); err != nil {
+		t.Fatal(err)
+	}
+	info, err = Run(context.Background(), Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp2"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Resume: true, Python: "python3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.WallClockSeconds > first+30 || info.WallClockSeconds < first {
+		t.Fatalf("wall %v first %v segments %#v", info.WallClockSeconds, first, info.Segments)
+	}
+}
+
+func TestCostIncludesPreflightAndBackfill(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeTask(t, suiteDir, "task_cost", `Say "Hello, I'm ready!" PINCH_FAKE_NO_USAGE`, sanityGrader)
+	out := filepath.Join(root, "out")
+	info, err := Run(context.Background(), Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3",
+		ExtraEnv: map[string]string{"FAKE_COST": "0.25"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.PreflightCostUSD < 0.24 || info.PreflightCostUSD > 0.26 {
+		t.Fatalf("preflight cost %v", info.PreflightCostUSD)
+	}
+	trials, _ := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if trials[0].Usage == nil || trials[0].Usage.CostStatus != "unknown" || trials[0].Usage.InputTokens == 0 {
+		t.Fatalf("usage %+v", trials[0].Usage)
+	}
+	if info.CostStatus != "partial" {
+		t.Fatalf("cost status %s total %v", info.CostStatus, info.TotalCostUSD)
+	}
+	if info.TotalCostUSD < 0.24 {
+		t.Fatalf("total missing preflight %v", info.TotalCostUSD)
+	}
+}
+
 func TestPreflightAbortsOnAuth(t *testing.T) {
 	root := t.TempDir()
 	suiteDir := filepath.Join(root, "suite")

@@ -1,0 +1,33 @@
+id = "task_log_ssh_failed_logins"
+name = "SSH Auth Log - Failed Login Analysis"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the OpenSSH authentication log at `auth.log` and produce a detailed report on failed login attempts. The log is from a server named "LabSZ" and covers SSH authentication events.
+
+Your report should include:
+
+1. **Overview**: Total log entries, date range, total failed login attempts
+2. **Failed Password Attempts**: Count of "Failed password" entries, broken down by source IP
+3. **Invalid User Attempts**: Count of attempts using non-existent usernames, with a list of the top 10 most-tried usernames
+4. **Top Attacking IPs**: Top 10 source IPs by number of failed attempts, with counts
+5. **Authentication Methods**: What authentication methods are being attempted (password, publickey, etc.)?
+6. **Reverse DNS Failures**: How many entries show "POSSIBLE BREAK-IN ATTEMPT" warnings?
+7. **Summary Assessment**: Is this server under active attack? What does the pattern suggest?
+
+Write the report to `failed_login_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/auth.log"
+dest = "auth.log"

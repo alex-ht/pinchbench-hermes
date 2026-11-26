@@ -1,0 +1,32 @@
+id = "task_log_ssh_user_activity"
+name = "SSH Auth Log - User Login Activity Report"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the OpenSSH authentication log at `auth.log` and produce a user-focused activity report. For every username mentioned in the log (both valid and invalid), summarize their authentication activity.
+
+Your report should include:
+
+1. **All Usernames Attempted**: List every username that appears in the log (both valid system users and invalid/non-existent users)
+2. **Valid vs Invalid Users**: Classify each username as valid (accepted by the system) or invalid (rejected as non-existent)
+3. **Per-User Summary**: For each username, show: number of attempts, source IPs, success/failure, first and last attempt timestamp
+4. **Most Targeted Users**: Rank usernames by number of failed attempts
+5. **Username Patterns**: Are attackers using a dictionary? Common patterns (admin, root, test, service accounts)?
+6. **User Risk Assessment**: Which usernames, if they existed, would pose the greatest security risk?
+
+Write the report to `user_activity_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/auth.log"
+dest = "auth.log"

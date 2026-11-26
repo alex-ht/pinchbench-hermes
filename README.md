@@ -55,12 +55,23 @@ Go 1.22 or newer. No third-party modules.
 ```bash
 ./pinch run \
   --agent hermes \
-  --model z-ai/glm-5.3-flash \
+  --model google/gemma-4-26b-a4b-it \
   --provider openrouter \
-  --suite suite/automated \
-  -j 2 \
-  --out pinch-results/run1
+  --judge-model z-ai/glm-5.3-flash \
+  --judge-provider openrouter \
+  --suite suite/full \
+  -j 4 \
+  --judge-j 2 \
+  --out pinch-results/full
+
+./pinch report pinch-results/full
 ```
+
+`suite/automated` is the 25 automated tasks and does not need `--judge-model`. `suite/full` is all 147 upstream tasks. Model ids with slashes, such as `google/gemma-4-26b-a4b-it` and `z-ai/glm-5.3-flash`, are passed through to OpenRouter as-is.
+
+`hermes` may be a bare name on `PATH`. The runner resolves it to an absolute path before applying rlimits, because the trial PATH does not include the directory that held the original name.
+
+A preflight turn runs first. Any outcome other than a completed turn aborts the run (`--skip-preflight` turns that off). A failed `hermes --version` aborts too.
 
 Useful flags:
 
@@ -71,7 +82,11 @@ Useful flags:
 | `--trials N` | Repeats per task. |
 | `--shard i/N` | This process runs trial units where `seq % N == i`. |
 | `--tmp` | Node-local temp root. Default `$TMPDIR/pinch`. Keep this off NFS. |
-| `--resume` | Default true. Skips `scored` and `agent_failed`. Re-runs `infra_error`. Refuses when model, provider, agent version, or suite hash differ from `run.json`. |
+| `--judge-model` | Required when the suite contains `hybrid` or `llm_judge` tasks. |
+| `--judge-provider` | `openrouter` (default), `azure`, or `openai`. |
+| `--judge-j` | Parallel judge calls. Default 2. Independent of `-j`. |
+| `--skip-preflight` | Do not send the cheap check turn before the suite. |
+| `--resume` | Default true. Skips `scored`, `agent_failed`, and `skipped`. Re-runs `infra_error`. Refuses when model, provider, agent version, or suite hash differ from `run.json`. |
 | `--force` | Resume even when those fields differ. `started_at` is still the original run. |
 | `--rlimit-as`, `--rlimit-nofile`, `--rlimit-nproc`, `--rlimit-cpu` | Passed to the trial process before exec so the gateway inherits them. `0` leaves a limit unset. `--rlimit-nproc` defaults to 0: a finite cap counts every thread of the unix user, and a busy host then fails with `can't start new thread`. |
 | `--idle-exit` | `gateway.unmanaged_idle_exit_seconds` in the generated config. Default 30. |
@@ -109,9 +124,10 @@ Each `trials.jsonl` line is one of:
 
 - `scored` — the agent finished and the grader returned numbers. The score may be 0.
 - `agent_failed` — the agent stopped for its own limit (`max_iterations_reached`) or the trial wall clock (`timeout`). The workspace is still graded, and `score` is set. Resume keeps these.
-- `infra_error` — auth, HTTP 4xx/5xx from the provider, a gateway that fails to start (`gateway_start_failed`), a missing result, an export failure, a grader failure, or `interrupted` after SIGINT/SIGTERM. `score` is null. The line is retryable unless the reason is a runner bug (`runner_or_argparse`, `judge_not_in_m1`).
+- `infra_error` — auth, HTTP 4xx/5xx from the provider, a gateway that fails to start (`gateway_start_failed`), a missing result, an export failure, a grader failure, a judge failure, or `interrupted` after SIGINT/SIGTERM. `score` is null. The line is retryable unless the reason is a runner bug (`runner_or_argparse`).
+- `skipped` — the task declares `skip` because it cannot run under this isolation (no `gws` mock, stub `gh`). `score` is null. Resume keeps these.
 
-`mean_score` averages trials that have a score. Infra errors are left out. `run.json` also has `total_cost_usd`, `wall_clock_seconds`, the original `started_at`, and `resumed_at` for each later invocation. `leftover_processes` counts only processes still alive about two seconds after `gateway stop`; `killed_processes` names the ones that were SIGKILLed.
+`mean_score` averages scored and agent-failed trials. Infra errors and skipped tasks are left out. `wall_clock_seconds` is the sum of per-invocation segments, so time between resumes is not counted. `total_cost_usd` adds known trial costs and the preflight cost; `preflight_cost_usd` is also stored on its own. A turn with tokens but no usage file is backfilled from the stream and marked `cost_status: unknown`, which makes the run cost `partial` instead of pretending the dollars were zero. `leftover_processes` counts only processes still alive about two seconds after `gateway stop`; `killed_processes` names the ones that were SIGKILLed.
 
 ## Tasks
 
@@ -121,7 +137,16 @@ Each `trials.jsonl` line is one of:
 ./pinch convert --from /path/to/pinchbench --out suite/automated
 ```
 
-A task directory contains `task.toml`, `grader.py`, `rubric.md`, and optional `fixtures/` and `private/`. Private files are given to the grader through `ctx` and are not copied into the workspace.
+A task directory contains `task.toml`, `rubric.md`, optional `grader.py` (`llm_judge` tasks have none), and optional `fixtures/` and `private/`. Private files are given to the grader through `ctx` and are not copied into the workspace.
+
+`suite/full` is every upstream task (147): 25 automated, 101 hybrid, 21 `llm_judge`. Four are `skip = true` and show up as `skipped`:
+
+| Task | Reason |
+| --- | --- |
+| `task_gws_email_triage`, `task_gws_cross_service`, `task_gws_task_management` | Need the `gws` CLI and an fws Google Workspace mock. |
+| `task_gh_issue_triage` | Needs `gh` against a provisioned `testuser/my-project` repository. The trial PATH has a stub `gh`. |
+
+Image generation, browser, and network tasks still run. They declare a capability and can score low when the tool is unavailable. Rebuild the full suite with `./pinch convert --from /path/to/pinchbench --out suite/full --only all`.
 
 ## What the Hermes adapter runs
 
@@ -139,16 +164,15 @@ hermes --usage-file <trial>/turnN.usage.json chat \
 
 It does not pass `--run-budget`, `--ignore-user-config`, or `-z`. The trial `config.yaml` is the whole Hermes config. It sets `updates.check: false` (no passive `git ls-remote`), `auxiliary.title_generation.enabled: false` (no extra title model call), `curator.enabled: false`, and `plugins.auto_update_check_hours: 0`. A stub `gh` is first on `PATH` so `gh auth token` cannot autostart dbus, and `DBUS_SESSION_BUS_ADDRESS=disabled:` is set as well. After the turns, the adapter runs `hermes sessions export` and grades from that JSONL. Cleanup is `hermes gateway stop --yes`, a short wait for supervisors to exit, then SIGKILL of anything still tagged with the trial, including the version probe.
 
-## Judge client
+## Judge
 
-`internal/judge` is an OpenAI-compatible HTTP client for a later milestone. `pinch run` does not call it. Configure it with environment variables. There is no default model, and the request body never contains `temperature`.
+`pinch run` calls the judge for `hybrid` and `llm_judge` tasks. Pass `--judge-model` and `--judge-provider` (`openrouter` or `azure`). The model string is sent as-is, including slashes. The request never includes `temperature`. Invalid JSON is retried; a judge failure is `infra_error`, not a score of 0. Results are cached on the full prompt under the results directory. Each trial stores `judge_prompt.txt` and `judge_response.txt`.
 
-- `PINCH_JUDGE_MODEL` (required)
-- `PINCH_JUDGE_PROVIDER` = `azure`, `openrouter`, or `openai`
-- `PINCH_JUDGE_BASE_URL`, `PINCH_JUDGE_API_KEY`
-- Azure also needs `PINCH_JUDGE_API_VERSION` or `AZURE_OPENAI_API_VERSION`, and reads `AZURE_OPENAI_ENDPOINT` / `AZURE_OPENAI_API_KEY` when the `PINCH_JUDGE_*` variables are unset
+Environment fallbacks: `OPENROUTER_API_KEY` or `PINCH_JUDGE_API_KEY`, `PINCH_JUDGE_BASE_URL`, and for Azure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, and `AZURE_OPENAI_API_VERSION`.
 
-Azure posts to `{endpoint}/openai/deployments/{model}/chat/completions?api-version=...` with the `api-key` header. OpenRouter and generic endpoints post to `{base}/chat/completions` with `Authorization: Bearer`.
+Hybrid scores use the task's `[weights]`. When upstream omitted them, the split is 50/50.
+
+`pinch report <results-dir>` writes a markdown summary: overall mean, per-category means, status counts, cost, and the slowest tasks.
 
 ## Tests
 
@@ -158,10 +182,9 @@ go test ./...
 
 The tests include a fake Hermes (`internal/agent/hermes/testdata/fakehermes.py`) that speaks the command line above, plus the converted graders (syntax, the calendar clock, and the memory tool-name check).
 
-## Not in M1
+## Not yet
 
-- No live model call is part of the default test suite. A live run needs `OPENROUTER_API_KEY` and a Hermes v0.23.4 checkout. This tree was developed in an environment without that key, so end-to-end execution was verified with the fake Hermes, not against OpenRouter.
-- The judge is not wired into grading. Hybrid and `llm_judge` tasks are not in `suite/automated`.
+- No live model call is part of the default test suite. A live run needs `OPENROUTER_API_KEY` and a Hermes v0.23.4 checkout. This tree was developed in an environment without that key, so end-to-end execution was verified with the fake Hermes and a fake judge server, not against OpenRouter.
 - No bubblewrap, Landlock, Firecracker, or enroot backend. `--shard` and `pinch merge` are the hooks those deployments would use. Bake the Hermes checkout and its venv into an image; do not build a wheel.
 - Hermes still spends an extra call on session titles, and the generated config does not turn off curator, kanban, or the update check. Those keys were left alone rather than guessed.
 - Process isolation does not stop the agent from touching paths outside the trial directory.

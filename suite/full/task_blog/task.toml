@@ -1,0 +1,14 @@
+id = "task_blog"
+name = "Blog Post Writing"
+category = "writing"
+grading_type = "llm_judge"
+timeout_seconds = 300
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = "Write a 500-word blog post about the benefits of remote work for software developers. Save it to blog_post.md."

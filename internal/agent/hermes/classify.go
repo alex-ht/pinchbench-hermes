@@ -9,11 +9,17 @@ import (
 
 // StreamResult is the terminal stream-json result event.
 type StreamResult struct {
-	SessionID string
-	ExitCode  int
-	Text      string
-	Error     string
-	HasExit   bool
+	SessionID  string
+	ExitCode   int
+	Text       string
+	Error      string
+	HasExit    bool
+	HasTokens  bool
+	InputTok   int
+	OutputTok  int
+	TotalTok   int
+	CacheRead  int
+	CacheWrite int
 }
 
 var (

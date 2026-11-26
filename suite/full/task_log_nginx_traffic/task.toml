@@ -1,0 +1,32 @@
+id = "task_log_nginx_traffic"
+name = "Nginx Access Log - Traffic Patterns by Time"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Nginx JSON access log at `nginx_access.log` and produce a report on traffic patterns over time. Each line is a JSON object with fields: `time`, `remote_ip`, `remote_user`, `request`, `response`, `bytes`, `referrer`, `agent`.
+
+Your report should include:
+
+1. **Time Range**: The full date/time range covered by the log
+2. **Hourly Traffic Breakdown**: Number of requests per hour
+3. **Peak and Low Traffic**: Identify the busiest and quietest hours
+4. **Bandwidth Over Time**: Total bytes transferred per hour
+5. **Request Rate Trends**: Are requests steady, bursty, or showing a trend?
+6. **Per-IP Activity Over Time**: Identify IPs that appear across multiple hours vs those that appear in bursts
+
+Write the report to `traffic_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/nginx_access.log"
+dest = "nginx_access.log"

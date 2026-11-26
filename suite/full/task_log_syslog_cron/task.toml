@@ -1,0 +1,32 @@
+id = "task_log_syslog_cron"
+name = "Linux Syslog - Cron Job Execution Analysis"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Linux syslog at `syslog.log` and produce a report on cron job and scheduled task activity. Look for crond, anacron, logrotate, and any other scheduled execution evidence.
+
+Your report should include:
+
+1. **Cron Service Status**: When does crond start? How many startup events are there?
+2. **Anacron Activity**: Document all anacron startup events and their timing
+3. **Logrotate Activity**: Identify logrotate executions and what services they affect
+4. **su Session Patterns**: The `su(pam_unix)` entries often indicate cron executing tasks as different users — analyze these patterns
+5. **Scheduled Task Timeline**: Create a timeline of all scheduled/periodic activity
+6. **Recurring Patterns**: Identify any regular patterns (daily, weekly) in scheduled executions
+
+Write the report to `cron_analysis.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/syslog.log"
+dest = "syslog.log"

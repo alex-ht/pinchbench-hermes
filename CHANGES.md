@@ -42,4 +42,34 @@ These are not task-file edits, but they change what a trial means:
 - Resume refuses a different model, provider, agent version, or suite hash unless `--force`. `started_at` stays the first run; later invocations append `resumed_at`.
 - One preflight turn runs before the suite. HTTP 400/401/403/404 and a gateway that dies on startup abort the run.
 - `run.json` includes `total_cost_usd` and `wall_clock_seconds`.
-- The LLM judge is not called. `grading_type` other than `automated` is `infra_error` with reason `judge_not_in_m1`.
+
+## Full suite (M2)
+
+`suite/full` contains all 147 upstream tasks: 25 automated, 101 hybrid, 21 `llm_judge`. Nothing was dropped. Four tasks are marked `skip = true` and recorded as `skipped` (not a score of 0):
+
+| Task | Reason |
+| --- | --- |
+| `task_gws_email_triage` | Needs the `gws` CLI and an fws Google Workspace mock. Pinch trials do not provision that. |
+| `task_gws_cross_service` | Same. |
+| `task_gws_task_management` | Same. |
+| `task_gh_issue_triage` | Needs `gh` against a provisioned `testuser/my-project` repository. Pinch puts a stub `gh` on `PATH`, so the task cannot succeed. |
+
+Capabilities are declared and not enforced: `network` (research and URL tasks), `browser` (Playwright and browser automation), `image_generation` (`task_image_gen`), `vision` (`task_image_identification`), plus `gws`, `github`, and `credentials` on the skipped tasks.
+
+Grader adaptations beyond the automated suite:
+
+- Every grader that had a `grade()` function takes `ctx` and runs as `python3 -I`. Exceptions are `infra_error`.
+- `task_polymarket_briefing` used `date.today()`. It now uses the date of `ctx.run_started_at`.
+- `task_image_gen` also accepts Hermes `image_generate` and reads `arguments` as well as `params`.
+- `task_market_research` treats Hermes `terminal` and `exec` as command tools when looking for curl or wget.
+- 37 hybrid tasks have no `grading_weights`. The runner uses 50/50.
+- 30 hybrid tasks have no `## LLM Judge Rubric`. The judge uses the grading criteria.
+
+The judge sees a canonical trace with tool results capped at 12 000 characters, a workspace diff that lists fixtures separately from agent-written files, and an explicit warning that agent content is untrusted. Invalid JSON is retried. A judge failure is `infra_error`. The cache key is the full prompt. `pinch report` prints the mean, per-category means, status counts, cost, and the slowest tasks.
+
+## After the live re-check of 7b0159c
+
+- A bare `hermes` on `PATH` is resolved to an absolute path before rlimits. `pinch __exec` no longer looks it up on the stripped trial PATH.
+- Preflight aborts on any non-completed outcome, including `no_result` and timeout, unless `--skip-preflight`. A failed version probe aborts the run.
+- `wall_clock_seconds` is the sum of per-invocation segments, not `finished_at - started_at`.
+- Token counts for turns with no usage file are filled from the stream `result.tokens`, with `cost_status: unknown` when there is no dollar amount. `preflight_cost_usd` is reported separately and included in `total_cost_usd` when the cost is known.

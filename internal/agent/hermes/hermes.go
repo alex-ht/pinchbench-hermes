@@ -44,6 +44,27 @@ type Adapter struct {
 
 func (a *Adapter) Name() string { return "hermes" }
 
+// ResolveBin turns a PATH name such as "hermes" into an absolute path.
+// Trial processes get a stripped PATH, and rlimits re-exec through
+// `pinch __exec`, which looks the binary up on that stripped PATH.
+// The version probe does not set rlimits, so it hides the failure.
+func (a *Adapter) ResolveBin() error {
+	bin := a.bin()
+	if !filepath.IsAbs(bin) {
+		found, err := exec.LookPath(bin)
+		if err != nil {
+			return fmt.Errorf("hermes binary %q: %w", bin, err)
+		}
+		bin = found
+	}
+	abs, err := filepath.Abs(bin)
+	if err != nil {
+		return err
+	}
+	a.Opt.Bin = abs
+	return nil
+}
+
 // Version runs `hermes --version` inside a throwaway home so the real
 // $HERMES_HOME is not created or read.
 func (a *Adapter) Version(ctx context.Context) (string, error) {
@@ -85,17 +106,18 @@ func (a *Adapter) Version(ctx context.Context) (string, error) {
 		return "", err
 	}
 	waitErr := proc.Wait()
-	// --version may exit non-zero when the update check fails. The banner
-	// is still useful. Stdout is an *os.File so Wait does not block on
-	// descendants that inherited the descriptor.
 	outBytes, _ := readFromStart(stdout)
 	errBytes, _ := readFromStart(stderr)
+	if waitErr != nil {
+		msg := strings.TrimSpace(string(errBytes))
+		if msg == "" {
+			msg = strings.TrimSpace(string(outBytes))
+		}
+		return "", fmt.Errorf("%w: %s", waitErr, msg)
+	}
 	text := strings.TrimSpace(string(outBytes))
 	if text == "" {
-		text = strings.TrimSpace(string(errBytes))
-	}
-	if text == "" && waitErr != nil {
-		return "", waitErr
+		return "", fmt.Errorf("hermes --version produced no output")
 	}
 	line := text
 	if i := strings.IndexByte(line, '\n'); i >= 0 {
@@ -199,6 +221,7 @@ func (a *Adapter) RunTurn(ctx context.Context, tr *agent.Trial, turn task.Turn, 
 		return agent.TurnResult{}, err
 	}
 	timedOut := false
+	interrupted := false
 	done := proc.Done()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -216,7 +239,7 @@ func (a *Adapter) RunTurn(ctx context.Context, tr *agent.Trial, turn task.Turn, 
 	case <-ctx.Done():
 		_ = proc.Signal(int(syscall.SIGKILL))
 		<-proc.Done()
-		return agent.TurnResult{}, ctx.Err()
+		interrupted = true
 	}
 	waitErr := proc.Wait()
 	rc := exitCode(waitErr)
@@ -224,11 +247,14 @@ func (a *Adapter) RunTurn(ctx context.Context, tr *agent.Trial, turn task.Turn, 
 	stderrBytes, _ := readFromStart(stderrFile)
 	result := parseStreamResult(streamBytes)
 	usage := readUsage(usagePath)
-	if ctx.Err() != nil {
+	if usage == nil {
+		usage = usageFromStream(result)
+	}
+	if interrupted || ctx.Err() != nil {
 		timedOut = false
 	}
 	outcome := Classify(rc, timedOut, result, usage, string(stderrBytes))
-	if ctx.Err() != nil {
+	if interrupted || ctx.Err() != nil {
 		outcome.Class = agent.StatusInfraError
 		outcome.Reason = "interrupted"
 		outcome.Retryable = true
@@ -546,9 +572,42 @@ func parseStreamResult(data []byte) *StreamResult {
 			res.ExitCode = int(code)
 			res.HasExit = true
 		}
+		if tok, ok := ev["tokens"].(map[string]any); ok {
+			res.HasTokens = true
+			res.InputTok = jsonInt(tok["input"])
+			res.OutputTok = jsonInt(tok["output"])
+			res.TotalTok = jsonInt(tok["total"])
+			res.CacheRead = jsonInt(tok["cache_read"])
+			res.CacheWrite = jsonInt(tok["cache_write"])
+		}
 		last = res
 	}
 	return last
+}
+
+func usageFromStream(res *StreamResult) *agent.Usage {
+	if res == nil || !res.HasTokens {
+		return nil
+	}
+	return &agent.Usage{
+		InputTokens:      res.InputTok,
+		OutputTokens:     res.OutputTok,
+		TotalTokens:      res.TotalTok,
+		CacheReadTokens:  res.CacheRead,
+		CacheWriteTokens: res.CacheWrite,
+		CostStatus:       "unknown",
+	}
+}
+
+func jsonInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	default:
+		return 0
+	}
 }
 
 func readUsage(path string) *agent.Usage {

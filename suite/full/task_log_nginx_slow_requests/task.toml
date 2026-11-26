@@ -1,0 +1,31 @@
+id = "task_log_nginx_slow_requests"
+name = "Nginx Access Log - Find Largest Responses"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Nginx JSON access log at `nginx_access.log` and identify the requests that generated the largest responses (by bytes transferred). Each line is a JSON object with fields: `time`, `remote_ip`, `remote_user`, `request`, `response`, `bytes`, `referrer`, `agent`.
+
+Your report should include:
+
+1. **Top 10 Largest Responses**: List the requests with the highest byte counts, including timestamp, client IP, request path, status code, and bytes
+2. **Byte Distribution Summary**: Overall statistics — min, max, mean, median bytes transferred (excluding zero-byte responses)
+3. **Zero-Byte Responses**: Count of zero-byte responses and which status codes produce them
+4. **Large Response Analysis**: What paths and client IPs are associated with the largest transfers?
+5. **Efficiency Assessment**: What percentage of requests result in actual data transfer vs cache hits (304)?
+
+Write the report to `large_responses_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/nginx_access.log"
+dest = "nginx_access.log"
