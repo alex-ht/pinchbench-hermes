@@ -35,5 +35,11 @@ These are not task-file edits, but they change what a trial means:
 - Grading reads `hermes sessions export` (full tool output). The stream is kept as a liveness artifact. Hermes truncates stream tool output at 5000 characters; that stream is not what graders see.
 - Infrastructure failures (auth, bad model id, HTTP 429/5xx, missing result, export failure, grader failure, runner timeout) are `infra_error` and are re-run by `--resume`. They are omitted from `mean_score`.
 - `max_iterations_reached` is `agent_failed`. The workspace is still graded, and the score is stored on that status.
-- A hard wall-clock timeout is the task's `timeout_seconds` across all turns. `agent.run_budget_seconds` in the generated config is only a soft wrap-up hint (80% of the timeout). `--run-budget` is not passed.
+- A hard wall-clock timeout is the task's `timeout_seconds` across all turns. That trial is `agent_failed` with reason `timeout`, and the workspace is still graded. `agent.run_budget_seconds` in the generated config is only a soft wrap-up hint (80% of the timeout). `--run-budget` is not passed.
+- `RLIMIT_NPROC` is unset by default. A finite cap counts every thread of the unix user, so a host that is already near the cap fails the gateway with `can't start new thread`. That failure is `infra_error` / `gateway_start_failed`, not an agent error.
+- The generated config sets `updates.check: false`, `auxiliary.title_generation.enabled: false`, `curator.enabled: false`, and `plugins.auto_update_check_hours: 0`. The trial `PATH` starts with a stub `gh`, and `DBUS_SESSION_BUS_ADDRESS=disabled:`.
+- SIGINT and SIGTERM cancel the run, tear down in-flight trials, and record `infra_error` / `interrupted`.
+- Resume refuses a different model, provider, agent version, or suite hash unless `--force`. `started_at` stays the first run; later invocations append `resumed_at`.
+- One preflight turn runs before the suite. HTTP 400/401/403/404 and a gateway that dies on startup abort the run.
+- `run.json` includes `total_cost_usd` and `wall_clock_seconds`.
 - The LLM judge is not called. `grading_type` other than `automated` is `infra_error` with reason `judge_not_in_m1`.

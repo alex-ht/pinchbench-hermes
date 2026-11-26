@@ -61,8 +61,13 @@ type Backend interface {
 	Name() string
 	Prepare(ctx context.Context, id, root string) (Environment, error)
 	Start(ctx context.Context, env Environment, cmd Command) (Process, error)
-	// Sweep sends SIGKILL to every live process whose environment still
-	// carries this trial's PINCH_TRIAL_ID or HERMES_HOME. It returns how
-	// many processes it found.
-	Sweep(env Environment) (int, error)
+	// Sweep waits briefly for tagged processes to exit on their own, then
+	// SIGKILLs whoever is left. Killed names are the /proc comm of each
+	// process that had to be force-killed.
+	Sweep(env Environment) (SweepReport, error)
+}
+
+// SweepReport is the force-kill pass after the grace period.
+type SweepReport struct {
+	Killed []string
 }

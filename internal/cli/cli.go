@@ -6,8 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/alex-ht/pinchbench-hermes/internal/convert"
 	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
@@ -56,12 +59,13 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	hermesBin := fs.String("hermes-bin", "hermes", "hermes executable")
 	taskList := fs.String("tasks", "", "comma-separated task ids")
 	resume := fs.Bool("resume", true, "skip scored and agent-failed trials already in trials.jsonl; re-run infra errors")
+	force := fs.Bool("force", false, "resume even when model, provider, agent version, or suite hash differ")
 	python := fs.String("python", "python3", "python used for graders")
 	keepTmp := fs.Bool("keep-tmp", false, "leave trial directories in the temp root")
 	idle := fs.Int("idle-exit", 30, "gateway.unmanaged_idle_exit_seconds written into the trial config")
 	rlimitAS := fs.Uint64("rlimit-as", 8<<30, "RLIMIT_AS in bytes (0 disables)")
 	rlimitNoFile := fs.Uint64("rlimit-nofile", 4096, "RLIMIT_NOFILE (0 disables)")
-	rlimitNProc := fs.Uint64("rlimit-nproc", 512, "RLIMIT_NPROC (0 disables)")
+	rlimitNProc := fs.Uint64("rlimit-nproc", 0, "RLIMIT_NPROC (0 leaves the limit unset; a low cap counts every thread of this uid)")
 	rlimitCPU := fs.Uint64("rlimit-cpu", 0, "RLIMIT_CPU seconds (0 disables)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -106,6 +110,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		HermesBin:  *hermesBin,
 		TaskIDs:    tasks,
 		Resume:     *resume,
+		Force:      *force,
 		Limits: isolate.Limits{
 			AddressSpace: *rlimitAS,
 			CPUSeconds:   *rlimitCPU,
@@ -119,7 +124,9 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, format+"\n", args...)
 		},
 	}
-	info, err := runner.Run(context.Background(), cfg)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	info, err := runner.Run(ctx, cfg)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -130,6 +137,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	if info.Summary.MeanScore != nil {
 		fmt.Fprintf(stdout, "mean_score %.4f\n", *info.Summary.MeanScore)
 	}
+	fmt.Fprintf(stdout, "wall_clock_seconds %.1f  total_cost_usd %.6f\n", info.WallClockSeconds, info.TotalCostUSD)
 	fmt.Fprintf(stdout, "results %s\n", out)
 	if info.Summary.InfraError > 0 {
 		return 1

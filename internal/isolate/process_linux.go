@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // ProcessBackend isolates trials with directories, process groups, and rlimits.
@@ -44,7 +45,10 @@ func (b *ProcessBackend) Prepare(_ context.Context, id, root string) (Environmen
 	return env, nil
 }
 
-func (b *ProcessBackend) Start(_ context.Context, _ Environment, cmd Command) (Process, error) {
+func (b *ProcessBackend) Start(ctx context.Context, _ Environment, cmd Command) (Process, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(cmd.Argv) == 0 {
 		return nil, fmt.Errorf("empty argv")
 	}
@@ -83,10 +87,17 @@ func (b *ProcessBackend) Start(_ context.Context, _ Environment, cmd Command) (P
 		p.waitErr = c.Wait()
 		close(p.done)
 	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = p.Signal(int(syscall.SIGKILL))
+		case <-p.done:
+		}
+	}()
 	return p, nil
 }
 
-func (b *ProcessBackend) Sweep(env Environment) (int, error) {
+func (b *ProcessBackend) Sweep(env Environment) (SweepReport, error) {
 	return sweepProc(env)
 }
 
@@ -116,13 +127,45 @@ func (p *osProc) Signal(sig int) error {
 	return err
 }
 
-func sweepProc(env Environment) (int, error) {
+// sweepGrace is how long Sweep waits for a gateway's supervisors to exit
+// after hermes gateway stop before SIGKILL. process_supervisor.sh and its
+// short sleep leave within about a second; a real leak does not.
+const sweepGrace = 2 * time.Second
+
+func sweepProc(env Environment) (SweepReport, error) {
+	deadline := time.Now().Add(sweepGrace)
+	var left []taggedProc
+	for {
+		var err error
+		left, err = listTagged(env)
+		if err != nil {
+			return SweepReport{}, err
+		}
+		if len(left) == 0 || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	var names []string
+	for _, p := range left {
+		names = append(names, p.name)
+		_ = syscall.Kill(p.pid, syscall.SIGKILL)
+	}
+	return SweepReport{Killed: names}, nil
+}
+
+type taggedProc struct {
+	pid  int
+	name string
+}
+
+func listTagged(env Environment) ([]taggedProc, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	self := os.Getpid()
-	found := 0
+	var out []taggedProc
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid == self || pid <= 1 {
@@ -135,10 +178,21 @@ func sweepProc(env Environment) (int, error) {
 		if !envMatch(blob, env) {
 			continue
 		}
-		found++
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		out = append(out, taggedProc{pid: pid, name: procComm(pid)})
 	}
-	return found, nil
+	return out, nil
+}
+
+func procComm(pid int) string {
+	blob, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+	if err != nil {
+		return fmt.Sprintf("pid-%d", pid)
+	}
+	name := strings.TrimSpace(string(blob))
+	if name == "" {
+		return fmt.Sprintf("pid-%d", pid)
+	}
+	return name
 }
 
 // ProcessCarries reports whether pid is alive and its environment still

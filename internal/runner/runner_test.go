@@ -110,8 +110,10 @@ func TestInfraIsNotZeroAndReruns(t *testing.T) {
 	if trials[0].Score != nil || !trials[0].Retryable {
 		t.Fatalf("infra recorded a score: %+v", trials[0])
 	}
-	// Swap the prompt for a success and resume. The infra trial must be re-run.
+	// The prompt change alters the suite hash, so resume requires --force.
+	// The infra trial itself is still re-run.
 	writeTask(t, suiteDir, "task_boom", `Say "Hello, I'm ready!" now.`, sanityGrader)
+	cfg.Force = true
 	info, err = Run(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -149,8 +151,8 @@ func TestSweepLeftover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if trials[0].LeftoverProcesses < 1 {
-		t.Fatalf("expected the sweep to observe a leftover, got %+v", trials[0])
+	if trials[0].LeftoverProcesses < 1 || len(trials[0].KilledProcesses) == 0 {
+		t.Fatalf("expected a named force-kill, got %+v", trials[0])
 	}
 	if n := countEnv(t, "FAKE_TAG="+tag); n != 0 {
 		t.Fatalf("sleeper still alive: %d (run leftovers %d)", n, info.Summary.Scored)
@@ -339,4 +341,195 @@ func TestGraderTimeoutIsInfra(t *testing.T) {
 		t.Fatalf("%+v", info.Summary)
 	}
 	_ = time.Second
+}
+
+func TestPreflightAbortsOnAuth(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeMiniSuite(t, suiteDir)
+	out := filepath.Join(root, "out")
+	_, err := Run(context.Background(), Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3",
+		ExtraEnv: map[string]string{"FAKE_FAIL_AUTH": "1"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "preflight failed") || !strings.Contains(err.Error(), "http_401") {
+		t.Fatalf("err %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(out, "trials.jsonl")); !os.IsNotExist(statErr) {
+		t.Fatalf("suite should not have started: %v", statErr)
+	}
+	info, err := result.ReadRun(filepath.Join(out, "run.json"))
+	if err != nil || info == nil || info.PreflightError == "" {
+		t.Fatalf("run.json %#v %v", info, err)
+	}
+}
+
+func TestGatewayStartIsInfraNotExport(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeTask(t, suiteDir, "task_gw", "PINCH_FAKE_GATEWAY please", sanityGrader)
+	out := filepath.Join(root, "out")
+	info, err := Run(context.Background(), Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Summary.InfraError != 1 || info.Summary.AgentFailed != 0 {
+		t.Fatalf("%+v", info.Summary)
+	}
+	trials, _ := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if trials[0].Reason != "gateway_start_failed" || trials[0].Score != nil {
+		t.Fatalf("%+v", trials[0])
+	}
+}
+
+func TestTaskTimeoutIsAgentFailedAndGraded(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeTask(t, suiteDir, "task_slow", "PINCH_FAKE_SLEEP", sanityGrader)
+	tomlPath := filepath.Join(suiteDir, "task_slow", "task.toml")
+	raw, err := os.ReadFile(tomlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.Replace(string(raw), "timeout_seconds = 30", "timeout_seconds = 1", 1))
+	if err := os.WriteFile(tomlPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(root, "out")
+	info, err := Run(context.Background(), Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Resume: true, Python: "python3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Summary.AgentFailed != 1 || info.Summary.InfraError != 0 || info.WallClockSeconds <= 0 {
+		t.Fatalf("%+v", info.Summary)
+	}
+	trials, _ := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if trials[0].Reason != "timeout" || trials[0].Retryable || trials[0].Score == nil {
+		t.Fatalf("%+v", trials[0])
+	}
+	// agent_failed is kept on resume.
+	info, err = Run(context.Background(), Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp2"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Resume: true, Python: "python3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trials, _ = result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if len(trials) != 1 {
+		t.Fatalf("timeout was retried: %d lines", len(trials))
+	}
+}
+
+func TestResumeRejectsModelChange(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeMiniSuite(t, suiteDir)
+	out := filepath.Join(root, "out")
+	base := Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Resume: true, Python: "python3",
+	}
+	info, err := Run(context.Background(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := info.StartedAt
+	base.Model = "openai/gpt-fake-model"
+	base.TmpDir = filepath.Join(root, "tmp2")
+	_, err = Run(context.Background(), base)
+	if err == nil || !strings.Contains(err.Error(), "refusing to resume") {
+		t.Fatalf("err %v", err)
+	}
+	again, err := result.ReadRun(filepath.Join(out, "run.json"))
+	if err != nil || again.Model != "z-ai/glm-5.3-flash" || again.StartedAt != started {
+		t.Fatalf("run.json was rewritten: %#v %v", again, err)
+	}
+	base.Model = "z-ai/glm-5.3-flash"
+	base.TmpDir = filepath.Join(root, "tmp3")
+	info, err = Run(context.Background(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.StartedAt != started || len(info.ResumedAt) != 1 {
+		t.Fatalf("started %q resumed %#v", info.StartedAt, info.ResumedAt)
+	}
+}
+
+func TestShortLivedLeftoverIsNotForceKilled(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeMiniSuite(t, suiteDir)
+	out := filepath.Join(root, "out")
+	info, err := Run(context.Background(), Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3",
+		ExtraEnv: map[string]string{
+			"FAKE_SPAWN_SLEEPER":   "1",
+			"FAKE_IGNORE_STOP":     "1",
+			"FAKE_NO_GATEWAY_PID":  "1",
+			"FAKE_SLEEPER_SECONDS": "0.2",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trials, err := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trials[0].LeftoverProcesses != 0 || len(trials[0].KilledProcesses) != 0 {
+		t.Fatalf("short-lived process was force-killed: %+v (scored %d)", trials[0], info.Summary.Scored)
+	}
+}
+
+func TestInterruptRecordsInfra(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeTask(t, suiteDir, "task_slow", "PINCH_FAKE_SLEEP now", sanityGrader)
+	out := filepath.Join(root, "out")
+	ready := filepath.Join(root, "ready")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(ready); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	info, err := Run(ctx, Config{
+		Model: "z-ai/glm-5.3-flash", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 1, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3",
+		ExtraEnv: map[string]string{"FAKE_READY": ready},
+	})
+	if err != nil && !strings.Contains(err.Error(), "interrupt") {
+		// A cancelled run still returns the summary; an error is also fine
+		// when the preflight itself was cancelled.
+		t.Fatal(err)
+	}
+	trials, err := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trials) != 1 || trials[0].Status != "infra_error" || trials[0].Reason != "interrupted" {
+		t.Fatalf("info err=%v summary=%+v trials=%+v", err, info.Summary, trials)
+	}
 }

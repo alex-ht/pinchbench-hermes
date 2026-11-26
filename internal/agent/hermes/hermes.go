@@ -3,6 +3,8 @@ package hermes
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,8 +52,14 @@ func (a *Adapter) Version(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(root)
-	env, err := a.Iso.Prepare(ctx, "version", root)
+	env, err := a.Iso.Prepare(ctx, "ver-"+randomToken(), root)
 	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_, _ = a.Iso.Sweep(env)
+	}()
+	if err := writeConfig(env.HermesHome, a.Opt.IdleExitSeconds, 0); err != nil {
 		return "", err
 	}
 	stdout, err := os.Create(filepath.Join(env.Root, "version.stdout"))
@@ -99,10 +107,6 @@ func (a *Adapter) Version(ctx context.Context) (string, error) {
 // Prepare writes the trial config.yaml. The home is fresh, so this file is
 // the whole Hermes configuration. --ignore-user-config is not passed.
 func (a *Adapter) Prepare(_ context.Context, tr *agent.Trial) error {
-	idle := a.Opt.IdleExitSeconds
-	if idle <= 0 {
-		idle = 30
-	}
 	budget := 0
 	if tr.Task.Timeout > 0 {
 		budget = int(tr.Task.Timeout.Seconds() * 0.8)
@@ -110,12 +114,27 @@ func (a *Adapter) Prepare(_ context.Context, tr *agent.Trial) error {
 			budget = 1
 		}
 	}
+	return writeConfig(tr.Env.HermesHome, a.Opt.IdleExitSeconds, budget)
+}
+
+// writeConfig is the whole Hermes config for a fresh trial home.
+// updates.check disables the passive `git ls-remote` banner.
+// auxiliary.title_generation.enabled disables the extra title model call.
+// curator.enabled disables background skill maintenance.
+func writeConfig(hermesHome string, idle, budget int) error {
+	if idle <= 0 {
+		idle = 30
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "gateway:\n  unmanaged_idle_exit_seconds: %d\n", idle)
 	if budget > 0 {
 		fmt.Fprintf(&b, "agent:\n  run_budget_seconds: %d\n", budget)
 	}
-	return os.WriteFile(filepath.Join(tr.Env.HermesHome, "config.yaml"), []byte(b.String()), 0o644)
+	b.WriteString("updates:\n  check: false\n")
+	b.WriteString("auxiliary:\n  title_generation:\n    enabled: false\n")
+	b.WriteString("curator:\n  enabled: false\n")
+	b.WriteString("plugins:\n  auto_update_check_hours: 0\n")
+	return os.WriteFile(filepath.Join(hermesHome, "config.yaml"), []byte(b.String()), 0o644)
 }
 
 // NewSession drops the resume id. The next RunTurn starts a fresh session.
@@ -205,7 +224,16 @@ func (a *Adapter) RunTurn(ctx context.Context, tr *agent.Trial, turn task.Turn, 
 	stderrBytes, _ := readFromStart(stderrFile)
 	result := parseStreamResult(streamBytes)
 	usage := readUsage(usagePath)
-	outcome := Classify(rc, timedOut, result, usage)
+	if ctx.Err() != nil {
+		timedOut = false
+	}
+	outcome := Classify(rc, timedOut, result, usage, string(stderrBytes))
+	if ctx.Err() != nil {
+		outcome.Class = agent.StatusInfraError
+		outcome.Reason = "interrupted"
+		outcome.Retryable = true
+		outcome.Grade = false
+	}
 	if outcome.SessionID == "" {
 		outcome.SessionID = SessionIDFromStderr(string(stderrBytes))
 	}
@@ -347,36 +375,54 @@ func (a *Adapter) Teardown(ctx context.Context, tr *agent.Trial) (agent.Cleanup,
 		}
 	}
 	cancel()
-	a.killGatewayPID(tr.Env)
-	// One more pass in case the pid file was stale and a child remains.
-	n, err := a.Iso.Sweep(tr.Env)
+	// Sweep waits ~2s so process_supervisor.sh and its short sleep can exit
+	// before anything is force-killed. dbus-daemon and other real leaks stay.
+	report, err := a.Iso.Sweep(tr.Env)
 	if err != nil {
 		notes = append(notes, "sweep: "+err.Error())
 	}
-	return agent.Cleanup{LeftoverProcesses: n, Notes: strings.Join(notes, "; ")}, nil
+	killed := append([]string{}, report.Killed...)
+	if name, ok := a.killGatewayPID(tr.Env); ok {
+		killed = append(killed, name)
+	}
+	return agent.Cleanup{LeftoverProcesses: len(killed), Killed: killed, Notes: strings.Join(notes, "; ")}, nil
 }
 
-func (a *Adapter) killGatewayPID(env isolate.Environment) {
+func (a *Adapter) killGatewayPID(env isolate.Environment) (string, bool) {
 	path := filepath.Join(env.HermesHome, "gateway.pid")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return "", false
 	}
 	var rec struct {
 		PID        int    `json:"pid"`
 		HermesHome string `json:"hermes_home"`
 	}
 	if err := json.Unmarshal(data, &rec); err != nil || rec.PID <= 1 {
-		return
+		return "", false
 	}
 	if rec.HermesHome != "" && rec.HermesHome != env.HermesHome {
-		return
+		return "", false
 	}
 	if !isolate.ProcessCarries(rec.PID, env) {
-		return
+		return "", false
 	}
+	name := readComm(rec.PID)
 	_ = syscall.Kill(-rec.PID, syscall.SIGKILL)
 	_ = syscall.Kill(rec.PID, syscall.SIGKILL)
+	return name, true
+}
+
+func readComm(pid int) string {
+	blob, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+	if err != nil {
+		return fmt.Sprintf("pid-%d", pid)
+	}
+	name := strings.TrimSpace(string(blob))
+	if name == "" {
+		return fmt.Sprintf("pid-%d", pid)
+	}
+	return name
 }
 
 func (a *Adapter) bin() string {
@@ -384,6 +430,16 @@ func (a *Adapter) bin() string {
 		return a.Opt.Bin
 	}
 	return "hermes"
+}
+
+func (a *Adapter) stubBin(env isolate.Environment) string {
+	dir := filepath.Join(env.Root, "bin")
+	_ = os.MkdirAll(dir, 0o755)
+	stub := filepath.Join(dir, "gh")
+	if _, err := os.Stat(stub); err != nil {
+		_ = os.WriteFile(stub, []byte("#!/bin/sh\necho 'gh is disabled in pinch trials' >&2\nexit 1\n"), 0o755)
+	}
+	return dir
 }
 
 func (a *Adapter) provider() string {
@@ -394,12 +450,11 @@ func (a *Adapter) provider() string {
 }
 
 func (a *Adapter) environ(env isolate.Environment) []string {
-	path := "/usr/bin:/bin"
-	if p := os.Getenv("PATH"); p != "" {
-		path = p
-	}
+	// A stub `gh` is first on PATH. Hermes calls `gh auth token` on startup,
+	// and a real gh autostarts a dbus-daemon that escapes the process group.
+	path := a.stubBin(env) + ":/usr/bin:/bin"
 	if strings.Contains(a.bin(), "/") {
-		path = filepath.Dir(a.bin()) + ":/usr/bin:/bin"
+		path = a.stubBin(env) + ":" + filepath.Dir(a.bin()) + ":/usr/bin:/bin"
 	}
 	out := []string{
 		"PATH=" + path,
@@ -409,6 +464,9 @@ func (a *Adapter) environ(env isolate.Environment) []string {
 		"LANG=C.UTF-8",
 		"TERM=dumb",
 		"PINCH_TRIAL_ID=" + env.ID,
+		// keyring must not autostart a session bus. `disabled:` is not a
+		// reachable socket, so the library gives up instead of forking dbus.
+		"DBUS_SESSION_BUS_ADDRESS=disabled:",
 	}
 	if a.provider() == "openrouter" {
 		if key := os.Getenv("OPENROUTER_API_KEY"); key != "" {
@@ -519,6 +577,12 @@ func exitCode(err error) int {
 		}
 	}
 	return -1
+}
+
+func randomToken() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 func readFromStart(f *os.File) ([]byte, error) {

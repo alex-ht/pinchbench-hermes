@@ -61,7 +61,7 @@ func TestClassifyTable(t *testing.T) {
 		},
 		{
 			name: "killed", rc: 143, timedOut: true,
-			class: agent.StatusInfraError, reason: "timeout", retry: true,
+			class: agent.StatusAgentFailed, reason: "timeout", grade: true,
 		},
 		{
 			name: "server error", rc: 1,
@@ -76,7 +76,7 @@ func TestClassifyTable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Classify(tc.rc, tc.timedOut, tc.result, tc.usage)
+			got := Classify(tc.rc, tc.timedOut, tc.result, tc.usage, "")
 			if got.Class != tc.class || got.Reason != tc.reason || got.Retryable != tc.retry || got.Grade != tc.grade {
 				t.Fatalf("got %+v", got)
 			}
@@ -85,8 +85,23 @@ func TestClassifyTable(t *testing.T) {
 }
 
 func TestArgparseRC2WithoutResultIsNotRetryable(t *testing.T) {
-	got := Classify(2, false, nil, nil)
+	got := Classify(2, false, nil, nil, "")
 	if got.Class != agent.StatusInfraError || got.Retryable || got.Reason != "runner_or_argparse" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestGatewayStartIsInfra(t *testing.T) {
+	got := Classify(1, false, &StreamResult{
+		ExitCode: 1, HasExit: true,
+		Error: "Gateway could not start: the gateway exited with status 1 before it could serve",
+	}, nil, "RuntimeError: can't start new thread")
+	if got.Class != agent.StatusInfraError || got.Reason != "gateway_start_failed" || !got.Retryable || got.Grade {
+		t.Fatalf("%+v", got)
+	}
+	// Stderr alone is enough when the process dies before a result event.
+	got = Classify(1, false, nil, nil, "RuntimeError: can't start new thread")
+	if got.Reason != "gateway_start_failed" {
 		t.Fatalf("%+v", got)
 	}
 }

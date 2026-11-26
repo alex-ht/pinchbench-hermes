@@ -29,6 +29,7 @@ type Trial struct {
 	SessionIDs        []string           `json:"session_ids,omitempty"`
 	Usage             *agent.Usage       `json:"usage,omitempty"`
 	LeftoverProcesses int                `json:"leftover_processes"`
+	KilledProcesses   []string           `json:"killed_processes,omitempty"`
 	StartedAt         string             `json:"started_at"`
 	FinishedAt        string             `json:"finished_at"`
 	DurationMS        int64              `json:"duration_ms"`
@@ -60,21 +61,60 @@ type Summary struct {
 
 // RunInfo is run.json.
 type RunInfo struct {
-	RunnerVersion string   `json:"runner_version"`
-	SuiteHash     string   `json:"suite_hash"`
-	SuiteName     string   `json:"suite_name"`
-	SuitePath     string   `json:"suite_path"`
-	Agent         Agent    `json:"agent"`
-	Model         string   `json:"model"`
-	Provider      string   `json:"provider"`
-	StartedAt     string   `json:"started_at"`
-	FinishedAt    string   `json:"finished_at,omitempty"`
-	Parallelism   int      `json:"parallelism"`
-	Shard         Shard    `json:"shard"`
-	Hostname      string   `json:"hostname,omitempty"`
-	Trials        int      `json:"trials"`
-	Summary       Summary  `json:"summary"`
-	Sources       []string `json:"sources,omitempty"`
+	RunnerVersion    string   `json:"runner_version"`
+	SuiteHash        string   `json:"suite_hash"`
+	SuiteName        string   `json:"suite_name"`
+	SuitePath        string   `json:"suite_path"`
+	Agent            Agent    `json:"agent"`
+	Model            string   `json:"model"`
+	Provider         string   `json:"provider"`
+	StartedAt        string   `json:"started_at"`
+	ResumedAt        []string `json:"resumed_at,omitempty"`
+	FinishedAt       string   `json:"finished_at,omitempty"`
+	WallClockSeconds float64  `json:"wall_clock_seconds"`
+	TotalCostUSD     float64  `json:"total_cost_usd"`
+	PreflightError   string   `json:"preflight_error,omitempty"`
+	Parallelism      int      `json:"parallelism"`
+	Shard            Shard    `json:"shard"`
+	Hostname         string   `json:"hostname,omitempty"`
+	Trials           int      `json:"trials"`
+	Summary          Summary  `json:"summary"`
+	Sources          []string `json:"sources,omitempty"`
+}
+
+// ReadRun loads run.json. A missing file returns nil, nil.
+func ReadRun(path string) (*RunInfo, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var info RunInfo
+	if err := json.Unmarshal(body, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// ResumeMismatch reports which identity fields differ from an existing run.
+// Empty previous fields are ignored so a partial file does not false-alarm.
+func ResumeMismatch(prev RunInfo, model, provider, agentVersion, suiteHash string) []string {
+	var bad []string
+	if prev.Model != "" && prev.Model != model {
+		bad = append(bad, fmt.Sprintf("model %q != %q", prev.Model, model))
+	}
+	if prev.Provider != "" && prev.Provider != provider {
+		bad = append(bad, fmt.Sprintf("provider %q != %q", prev.Provider, provider))
+	}
+	if prev.Agent.Version != "" && agentVersion != "" && prev.Agent.Version != agentVersion {
+		bad = append(bad, fmt.Sprintf("agent version %q != %q", prev.Agent.Version, agentVersion))
+	}
+	if prev.SuiteHash != "" && prev.SuiteHash != suiteHash {
+		bad = append(bad, fmt.Sprintf("suite hash %q != %q", prev.SuiteHash, suiteHash))
+	}
+	return bad
 }
 
 // Agent identifies the program under test.

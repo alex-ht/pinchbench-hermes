@@ -27,12 +27,27 @@ var (
 // all use it). The result event's error string and the usage file's
 // failed / turn_exit_reason fields decide. Infrastructure failures are not
 // given a score.
-func Classify(rc int, timedOut bool, result *StreamResult, usage *agent.Usage) agent.TurnOutcome {
+func Classify(rc int, timedOut bool, result *StreamResult, usage *agent.Usage, stderr string) agent.TurnOutcome {
 	out := agent.TurnOutcome{ExitCode: rc}
-	if timedOut {
+	blob := stderr
+	if result != nil {
+		blob += "\n" + result.Error + "\n" + result.Text
+	}
+	// Gateway start failures (including RLIMIT_NPROC "can't start new thread")
+	// are infrastructure. They used to fall through to agent_error, and the
+	// following export failure was then recorded as the trial reason.
+	if gatewayStartFailed(blob) {
 		out.Class = agent.StatusInfraError
-		out.Reason = "timeout"
+		out.Reason = "gateway_start_failed"
 		out.Retryable = true
+		return out
+	}
+	// The runner's wall clock expired. The workspace is still graded. This is
+	// not a retryable infrastructure error: the agent did not finish in time.
+	if timedOut {
+		out.Class = agent.StatusAgentFailed
+		out.Reason = "timeout"
+		out.Grade = true
 		return out
 	}
 	if result == nil {
@@ -92,6 +107,20 @@ func Classify(rc int, timedOut bool, result *StreamResult, usage *agent.Usage) a
 	}
 	out.Grade = true
 	return out
+}
+
+func gatewayStartFailed(blob string) bool {
+	low := strings.ToLower(blob)
+	if strings.Contains(blob, "can't start new thread") || strings.Contains(blob, "cannot start new thread") {
+		return true
+	}
+	if strings.Contains(low, "gateway could not start") {
+		return true
+	}
+	if strings.Contains(low, "gateway exited with status") {
+		return true
+	}
+	return false
 }
 
 func infraReason(errText, text string) (string, bool) {

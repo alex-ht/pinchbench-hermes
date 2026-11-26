@@ -71,11 +71,16 @@ Useful flags:
 | `--trials N` | Repeats per task. |
 | `--shard i/N` | This process runs trial units where `seq % N == i`. |
 | `--tmp` | Node-local temp root. Default `$TMPDIR/pinch`. Keep this off NFS. |
-| `--resume` | Default true. Skips `scored` and `agent_failed`. Re-runs `infra_error`. |
-| `--rlimit-as`, `--rlimit-nofile`, `--rlimit-nproc`, `--rlimit-cpu` | Passed to the trial process before exec so the gateway inherits them. `0` disables one limit. |
+| `--resume` | Default true. Skips `scored` and `agent_failed`. Re-runs `infra_error`. Refuses when model, provider, agent version, or suite hash differ from `run.json`. |
+| `--force` | Resume even when those fields differ. `started_at` is still the original run. |
+| `--rlimit-as`, `--rlimit-nofile`, `--rlimit-nproc`, `--rlimit-cpu` | Passed to the trial process before exec so the gateway inherits them. `0` leaves a limit unset. `--rlimit-nproc` defaults to 0: a finite cap counts every thread of the unix user, and a busy host then fails with `can't start new thread`. |
 | `--idle-exit` | `gateway.unmanaged_idle_exit_seconds` in the generated config. Default 30. |
 
-The process exits 0 when every trial is `scored` or `agent_failed`, and 1 when any trial is `infra_error`.
+The process exits 0 when every trial is `scored` or `agent_failed`, and 1 when any trial is `infra_error` or the preflight aborts the run.
+
+Before the suite, one cheap turn checks the provider. HTTP 400, 401, 403, 404, or a gateway that dies on startup aborts the whole run instead of failing every task. SIGINT and SIGTERM cancel in-flight trials, stop their gateways, and record `infra_error` / `interrupted`.
+
+A trial that hits its own wall clock is `agent_failed` / `timeout`. The workspace is still graded, and resume does not retry it.
 
 ### Several machines
 
@@ -103,10 +108,10 @@ pinch-results/run1/artifacts/<task>__t<n>/
 Each `trials.jsonl` line is one of:
 
 - `scored` — the agent finished and the grader returned numbers. The score may be 0.
-- `agent_failed` — the agent stopped for its own limit (for example `max_iterations_reached`). The workspace is still graded, and `score` is set.
-- `infra_error` — auth, HTTP 4xx/5xx from the provider, a missing result, a runner timeout, an export failure, or a grader failure. `score` is null. The line is retryable unless the reason is a runner bug (`runner_or_argparse`, `judge_not_in_m1`).
+- `agent_failed` — the agent stopped for its own limit (`max_iterations_reached`) or the trial wall clock (`timeout`). The workspace is still graded, and `score` is set. Resume keeps these.
+- `infra_error` — auth, HTTP 4xx/5xx from the provider, a gateway that fails to start (`gateway_start_failed`), a missing result, an export failure, a grader failure, or `interrupted` after SIGINT/SIGTERM. `score` is null. The line is retryable unless the reason is a runner bug (`runner_or_argparse`, `judge_not_in_m1`).
 
-`mean_score` averages trials that have a score. Infra errors are left out.
+`mean_score` averages trials that have a score. Infra errors are left out. `run.json` also has `total_cost_usd`, `wall_clock_seconds`, the original `started_at`, and `resumed_at` for each later invocation. `leftover_processes` counts only processes still alive about two seconds after `gateway stop`; `killed_processes` names the ones that were SIGKILLed.
 
 ## Tasks
 
@@ -132,7 +137,7 @@ hermes --usage-file <trial>/turnN.usage.json chat \
   [--max-turns N] [-t <toolsets>] [--resume <session>]
 ```
 
-It does not pass `--run-budget`, `--ignore-user-config`, or `-z`. The trial `config.yaml` is the whole Hermes config. After the turns, the adapter runs `hermes sessions export` and grades from that JSONL. Cleanup is `hermes gateway stop --yes`, then `SIGKILL` on the pid in `gateway.pid` when that process still belongs to the trial, then a `/proc` sweep. `leftover_processes` is how many processes the sweep still found.
+It does not pass `--run-budget`, `--ignore-user-config`, or `-z`. The trial `config.yaml` is the whole Hermes config. It sets `updates.check: false` (no passive `git ls-remote`), `auxiliary.title_generation.enabled: false` (no extra title model call), `curator.enabled: false`, and `plugins.auto_update_check_hours: 0`. A stub `gh` is first on `PATH` so `gh auth token` cannot autostart dbus, and `DBUS_SESSION_BUS_ADDRESS=disabled:` is set as well. After the turns, the adapter runs `hermes sessions export` and grades from that JSONL. Cleanup is `hermes gateway stop --yes`, a short wait for supervisors to exit, then SIGKILL of anything still tagged with the trial, including the version probe.
 
 ## Judge client
 

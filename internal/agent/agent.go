@@ -67,6 +67,7 @@ type Collected struct {
 // Cleanup is the teardown report.
 type Cleanup struct {
 	LeftoverProcesses int
+	Killed            []string
 	Notes             string
 }
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +42,7 @@ type Config struct {
 	HermesBin  string
 	TaskIDs    []string
 	Resume     bool
+	Force      bool
 	Limits     isolate.Limits
 	Python     string
 	ExtraEnv   map[string]string
@@ -117,7 +119,12 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	}
 
 	host, _ := os.Hostname()
-	started := time.Now().UTC()
+	now := time.Now().UTC()
+	runPath := filepath.Join(cfg.OutDir, "run.json")
+	prev, err := result.ReadRun(runPath)
+	if err != nil {
+		return result.RunInfo{}, err
+	}
 	info := result.RunInfo{
 		RunnerVersion: version.Version,
 		SuiteHash:     s.Hash,
@@ -126,13 +133,30 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 		Agent:         result.Agent{Name: ad.Name(), Version: agentVersion},
 		Model:         cfg.Model,
 		Provider:      cfg.Provider,
-		StartedAt:     started.Format(time.RFC3339),
+		StartedAt:     now.Format(time.RFC3339),
 		Parallelism:   cfg.Jobs,
 		Shard:         result.Shard{Index: cfg.ShardIndex, Count: cfg.ShardCount},
 		Hostname:      host,
 		Trials:        cfg.Trials,
 	}
-	if err := result.WriteRun(filepath.Join(cfg.OutDir, "run.json"), info); err != nil {
+	if prev != nil && cfg.Resume {
+		if bad := result.ResumeMismatch(*prev, cfg.Model, cfg.Provider, agentVersion, s.Hash); len(bad) > 0 && !cfg.Force {
+			return *prev, fmt.Errorf("refusing to resume %s: %s (pass --force to continue anyway)", cfg.OutDir, strings.Join(bad, "; "))
+		}
+		if prev.StartedAt != "" {
+			info.StartedAt = prev.StartedAt
+		}
+		info.ResumedAt = append(append([]string{}, prev.ResumedAt...), now.Format(time.RFC3339))
+	}
+	if err := result.WriteRun(runPath, info); err != nil {
+		return info, err
+	}
+
+	if err := preflight(ctx, cfg, iso, ad, runTmp); err != nil {
+		info.PreflightError = err.Error()
+		info.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+		info.WallClockSeconds = wallSeconds(info.StartedAt)
+		_ = result.WriteRun(runPath, info)
 		return info, err
 	}
 
@@ -199,7 +223,9 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 		return info, err
 	}
 	info.Summary = result.Summarize(all)
+	info.TotalCostUSD = totalCost(all)
 	info.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	info.WallClockSeconds = wallSeconds(info.StartedAt)
 	if err := result.WriteRun(filepath.Join(cfg.OutDir, "run.json"), info); err != nil {
 		return info, err
 	}
@@ -273,7 +299,7 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 	for i, turn := range job.task.Turns {
 		if ctx.Err() != nil {
 			class = agent.StatusInfraError
-			reason = "cancelled"
+			reason = "interrupted"
 			doGrade = false
 			retryable = true
 			break
@@ -286,10 +312,10 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 			remaining = 120 * time.Second
 		}
 		if remaining < time.Second {
-			class = agent.StatusInfraError
+			class = agent.StatusAgentFailed
 			reason = "timeout"
-			doGrade = false
-			retryable = true
+			doGrade = true
+			retryable = false
 			rec.Turns = append(rec.Turns, result.Turn{Index: i, ID: turn.ID, Class: class, Reason: reason})
 			break
 		}
@@ -299,6 +325,9 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 			reason = "turn_exec"
 			doGrade = false
 			retryable = true
+			if ctx.Err() != nil {
+				reason = "interrupted"
+			}
 			rec.Error = err.Error()
 			rec.Turns = append(rec.Turns, result.Turn{Index: i, ID: turn.ID, Class: class, Reason: reason})
 			break
@@ -324,7 +353,7 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 				reason = turnRes.Outcome.Reason
 			}
 		}
-		if class == agent.StatusInfraError {
+		if class == agent.StatusInfraError || reason == "timeout" {
 			break
 		}
 	}
@@ -338,8 +367,13 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 	if class != agent.StatusInfraError {
 		collected, collectErr = ad.Collect(ctx, tr)
 	}
-	cleanup, tearErr := ad.Teardown(ctx, tr)
+	// Teardown uses a fresh context so a SIGTERM that cancelled the run
+	// still stops the gateway and sweeps leftovers.
+	cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	cleanup, tearErr := ad.Teardown(cleanCtx, tr)
+	cleanCancel()
 	rec.LeftoverProcesses = cleanup.LeftoverProcesses
+	rec.KilledProcesses = cleanup.Killed
 	if tearErr != nil && rec.Error == "" {
 		rec.Error = tearErr.Error()
 	}
@@ -352,7 +386,9 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 			collectErr = err
 		}
 	}
-	if doGrade && collectErr != nil {
+	// A timed-out agent is still graded from the workspace. An export failure
+	// must not replace that with a retryable infra error.
+	if doGrade && collectErr != nil && reason != "timeout" {
 		class = agent.StatusInfraError
 		reason = "export_failed"
 		doGrade = false
@@ -579,6 +615,28 @@ func randomID() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+func totalCost(trials []result.Trial) float64 {
+	var sum float64
+	for _, tr := range result.Latest(trials) {
+		if tr.Usage != nil {
+			sum += tr.Usage.EstimatedCostUSD
+		}
+	}
+	return sum
+}
+
+func wallSeconds(started string) float64 {
+	t, err := time.Parse(time.RFC3339, started)
+	if err != nil {
+		return 0
+	}
+	secs := time.Since(t).Seconds()
+	if secs < 0 {
+		return 0
+	}
+	return secs
 }
 
 func fmtScore(p *float64) string {

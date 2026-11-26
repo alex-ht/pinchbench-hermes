@@ -81,12 +81,15 @@ func TestSweepKillsMarker(t *testing.T) {
 	// Detach our handle so the sleeper is not in the test's wait. The sweep
 	// must find it via /proc even though it is its own process group.
 	time.Sleep(50 * time.Millisecond)
-	n, err := b.Sweep(env)
+	rep, err := b.Sweep(env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n < 1 {
-		t.Fatalf("sweep found %d", n)
+	if len(rep.Killed) < 1 {
+		t.Fatalf("sweep found %d", len(rep.Killed))
+	}
+	if rep.Killed[0] == "" {
+		t.Fatal("killed process has no name")
 	}
 	select {
 	case <-proc.Done():
@@ -97,17 +100,45 @@ func TestSweepKillsMarker(t *testing.T) {
 	// process a moment to disappear from /proc.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		n, err = b.Sweep(env)
+		rep, err = b.Sweep(env)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n == 0 || time.Now().After(deadline) {
+		if len(rep.Killed) == 0 || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if n != 0 {
-		t.Fatalf("leftover after kill: %d", n)
+	if len(rep.Killed) != 0 {
+		t.Fatalf("leftover after kill: %v", rep.Killed)
+	}
+}
+
+func TestStartHonorsContext(t *testing.T) {
+	b := &ProcessBackend{}
+	root := t.TempDir()
+	env, err := b.Prepare(context.Background(), "ctx-kill", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	proc, err := b.Start(ctx, env, Command{
+		Argv: []string{"sleep", "30"},
+		Env:  []string{"PATH=" + os.Getenv("PATH"), "HOME=" + env.Home, "PINCH_TRIAL_ID=" + env.ID},
+		Dir:  env.Workspace,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-proc.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("context cancel did not kill the process")
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("kill took %s", time.Since(start))
 	}
 }
 

@@ -17,6 +17,8 @@ import uuid
 
 def main(argv: list[str]) -> int:
     if "--version" in argv or (len(argv) > 1 and argv[1] == "version"):
+        if os.environ.get("FAKE_VERSION_SPAWN") == "1":
+            _spawn_sleeper(os.environ.get("HERMES_HOME", ""))
         sys.stdout.write("Hermes Agent v9.9.9-fake (test)\n")
         return 0
     args = argv[1:]
@@ -142,6 +144,11 @@ def chat(args: list[str], usage_file: str | None) -> int:
 
     emit({"type": "system", "subtype": "init", "model": opts["-m"], "session_id": ""})
 
+    if "PINCH_FAKE_SLEEP" in query:
+        ready = os.environ.get("FAKE_READY", "")
+        if ready:
+            open(ready, "w", encoding="utf-8").write("ready\n")
+        time.sleep(30)
     if "PINCH_FAKE_NO_RESULT" in query:
         sys.stderr.write(f"session_id: {sid}\n")
         return 143
@@ -173,12 +180,19 @@ def chat(args: list[str], usage_file: str | None) -> int:
     if "PINCH_FAKE_WRITE" in query:
         _apply_writes(opts["--in"], query)
         text = "wrote files"
-    if "PINCH_FAKE_FAIL_AUTH" in query:
+    if "PINCH_FAKE_FAIL_AUTH" in query or os.environ.get("FAKE_FAIL_AUTH") == "1":
         text = "OpenRouter rejected your API key"
         error = "HTTP 401: User not found."
         rc = 1
         usage["failed"] = True
         usage["completed"] = False
+    if os.environ.get("FAKE_GATEWAY_FAIL") == "1" or "PINCH_FAKE_GATEWAY" in query:
+        text = "Gateway could not start: the gateway exited with status 1 before it could serve"
+        error = text
+        rc = 1
+        usage["failed"] = True
+        usage["completed"] = False
+        sys.stderr.write("RuntimeError: can't start new thread\n")
     if "PINCH_FAKE_MAX_TURNS" in query:
         text = "stopped early"
         rc = 1
@@ -274,7 +288,11 @@ def _spawn_sleeper(home: str) -> None:
         rec = {"pid": os.getpid(), "hermes_home": home, "start_time": time.time()}
         with open(os.path.join(home, "gateway.pid"), "w", encoding="utf-8") as fh:
             json.dump(rec, fh)
-    time.sleep(120)
+    try:
+        seconds = float(os.environ.get("FAKE_SLEEPER_SECONDS", "120"))
+    except ValueError:
+        seconds = 120
+    time.sleep(seconds)
     os._exit(0)
 
 
