@@ -1,0 +1,209 @@
+// Package judge is an OpenAI-compatible chat client for a future LLM judge.
+//
+// M1 does not call it while grading. The client exists so the runner can grow
+// a judge without inventing a second HTTP stack. It supports Azure OpenAI and
+// OpenRouter (and any other OpenAI-compatible base URL). The model is always
+// taken from configuration: there is no built-in default. The request body
+// never contains a temperature field.
+package judge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// Message is one chat message.
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// Config is resolved from the environment by FromEnv.
+type Config struct {
+	Provider   string // azure, openrouter, openai
+	BaseURL    string
+	APIKey     string
+	Model      string
+	APIVersion string // Azure only
+}
+
+// FromEnv reads judge configuration.
+//
+// Model: PINCH_JUDGE_MODEL. There is no default.
+// Provider selection:
+//   - PINCH_JUDGE_PROVIDER if set (azure, openrouter, openai)
+//   - else Azure when AZURE_OPENAI_ENDPOINT is set
+//   - else OpenRouter when OPENROUTER_API_KEY is set and OPENAI_BASE_URL is not
+//   - else a generic OpenAI-compatible endpoint
+//
+// Keys and base URLs prefer PINCH_JUDGE_API_KEY and PINCH_JUDGE_BASE_URL,
+// then the provider's own variables.
+func FromEnv() (Config, error) {
+	model := strings.TrimSpace(os.Getenv("PINCH_JUDGE_MODEL"))
+	if model == "" {
+		return Config{}, fmt.Errorf("PINCH_JUDGE_MODEL is required (no default judge model)")
+	}
+	provider := strings.ToLower(strings.TrimSpace(os.Getenv("PINCH_JUDGE_PROVIDER")))
+	if provider == "" {
+		switch {
+		case os.Getenv("AZURE_OPENAI_ENDPOINT") != "":
+			provider = "azure"
+		case os.Getenv("OPENAI_BASE_URL") != "":
+			provider = "openai"
+		case os.Getenv("OPENROUTER_API_KEY") != "":
+			provider = "openrouter"
+		default:
+			provider = "openai"
+		}
+	}
+	cfg := Config{Provider: provider, Model: model}
+	switch provider {
+	case "azure":
+		cfg.BaseURL = firstEnv("PINCH_JUDGE_BASE_URL", "AZURE_OPENAI_ENDPOINT")
+		cfg.APIKey = firstEnv("PINCH_JUDGE_API_KEY", "AZURE_OPENAI_API_KEY")
+		cfg.APIVersion = firstEnv("PINCH_JUDGE_API_VERSION", "AZURE_OPENAI_API_VERSION")
+		if cfg.BaseURL == "" || cfg.APIKey == "" || cfg.APIVersion == "" {
+			return Config{}, fmt.Errorf("azure judge requires endpoint, api key, and api version")
+		}
+	case "openrouter":
+		cfg.BaseURL = firstEnv("PINCH_JUDGE_BASE_URL")
+		if cfg.BaseURL == "" {
+			cfg.BaseURL = "https://openrouter.ai/api/v1"
+		}
+		cfg.APIKey = firstEnv("PINCH_JUDGE_API_KEY", "OPENROUTER_API_KEY")
+		if cfg.APIKey == "" {
+			return Config{}, fmt.Errorf("openrouter judge requires an api key")
+		}
+	case "openai":
+		cfg.BaseURL = firstEnv("PINCH_JUDGE_BASE_URL", "OPENAI_BASE_URL")
+		if cfg.BaseURL == "" {
+			cfg.BaseURL = "https://api.openai.com/v1"
+		}
+		cfg.APIKey = firstEnv("PINCH_JUDGE_API_KEY", "OPENAI_API_KEY")
+		if cfg.APIKey == "" {
+			return Config{}, fmt.Errorf("openai judge requires an api key")
+		}
+	default:
+		return Config{}, fmt.Errorf("unknown judge provider %q", provider)
+	}
+	return cfg, nil
+}
+
+func firstEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// Client posts chat completions.
+type Client struct {
+	Config Config
+	HTTP   *http.Client
+}
+
+// Complete sends messages and returns the assistant text.
+func (c Client) Complete(ctx context.Context, messages []Message) (string, error) {
+	if c.Config.Model == "" {
+		return "", fmt.Errorf("judge model is empty")
+	}
+	httpc := c.HTTP
+	if httpc == nil {
+		httpc = &http.Client{Timeout: 120 * time.Second}
+	}
+	endpoint, headers, err := c.endpoint()
+	if err != nil {
+		return "", err
+	}
+	// Temperature is intentionally absent. Callers cannot set it.
+	body := map[string]any{
+		"model":    c.Config.Model,
+		"messages": messages,
+	}
+	if c.Config.Provider == "azure" {
+		// Azure takes the deployment from the URL, not a model field, but
+		// including model is harmless. We still send it for non-Azure only
+		// when the endpoint is generic. Azure rejects unknown fields on some
+		// API versions, so drop model there.
+		delete(body, "model")
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	if bytes.Contains(payload, []byte(`"temperature"`)) {
+		return "", fmt.Errorf("refusing to send temperature")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := httpc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("judge http %d: %s", resp.StatusCode, truncate(string(respBody), 500))
+	}
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", err
+	}
+	if len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("judge response has no choices")
+	}
+	return parsed.Choices[0].Message.Content, nil
+}
+
+func (c Client) endpoint() (string, map[string]string, error) {
+	base := strings.TrimRight(c.Config.BaseURL, "/")
+	switch c.Config.Provider {
+	case "azure":
+		u, err := url.Parse(base)
+		if err != nil {
+			return "", nil, err
+		}
+		deploy := url.PathEscape(c.Config.Model)
+		u.Path = strings.TrimRight(u.Path, "/") + "/openai/deployments/" + deploy + "/chat/completions"
+		q := u.Query()
+		q.Set("api-version", c.Config.APIVersion)
+		u.RawQuery = q.Encode()
+		return u.String(), map[string]string{"api-key": c.Config.APIKey}, nil
+	default:
+		return base + "/chat/completions", map[string]string{
+			"Authorization": "Bearer " + c.Config.APIKey,
+		}, nil
+	}
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}

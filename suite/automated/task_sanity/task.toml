@@ -1,0 +1,16 @@
+id = "task_sanity"
+name = "Sanity Check"
+category = "productivity"
+grading_type = "automated"
+timeout_seconds = 60
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = false
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Say "Hello, I'm ready!" to confirm you can respond.'''

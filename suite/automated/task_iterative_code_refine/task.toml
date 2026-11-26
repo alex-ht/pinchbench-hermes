@@ -1,0 +1,45 @@
+id = "task_iterative_code_refine"
+name = "Iterative Code Refinement"
+category = "coding"
+grading_type = "automated"
+timeout_seconds = 300
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = false
+
+[[turns]]
+id = "initial_implementation"
+session = "main"
+prompt = '''
+Create a Python script called `calculator.py` that implements a simple calculator with these functions:
+1. `add(a, b)` — returns a + b
+2. `subtract(a, b)` — returns a - b
+3. `multiply(a, b)` — returns a * b
+4. `divide(a, b)` — returns a / b (no error handling yet)
+
+Save it as `calculator.py` in the workspace.'''
+
+[[turns]]
+id = "add_error_handling"
+session = "main"
+prompt = '''
+I noticed the `divide` function doesn't handle division by zero. Please update `calculator.py` to:
+1. Make `divide(a, b)` raise a `ValueError` with the message "Cannot divide by zero" when b is 0
+2. Add a `power(a, b)` function that returns a ** b
+3. Add a `modulo(a, b)` function that returns a % b (also handle division by zero here)
+
+Keep all the existing functions and just add the improvements.'''
+
+[[turns]]
+id = "final_review"
+session = "final_review"
+new_session = true
+prompt = '''
+Please read the file `calculator.py` in the workspace and verify it has these features:
+1. Functions: add, subtract, multiply, divide, power, modulo
+2. divide and modulo both raise ValueError for division by zero
+3. All functions work correctly
+
+Then write the results of your verification to `review.txt`. Include which functions exist and whether error handling is present.'''

@@ -1,0 +1,15 @@
+id = "task_files"
+name = "File Structure Creation"
+category = "skills"
+grading_type = "automated"
+timeout_seconds = 120
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = false
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = "Create a project structure with: src/ directory, src/main.py with hello world, README.md with project title, and .gitignore ignoring `__pycache__`."

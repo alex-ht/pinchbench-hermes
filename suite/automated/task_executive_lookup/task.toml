@@ -1,0 +1,18 @@
+id = "task_executive_lookup"
+name = "Executive Lookup"
+category = "research"
+grading_type = "automated"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = true
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Who is the CFO of GitLab as of April 7, 2026?
+
+Research the answer and save it to `gitlab_cfo.txt`. Include the executive's full name and a short source note or date reference showing why the answer is current as of April 7, 2026.'''

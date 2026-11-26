@@ -1,0 +1,7 @@
+/pinch
+/bin/
+/pinch-results/
+*.test
+*.out
+__pycache__/
+*.pyc
