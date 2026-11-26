@@ -20,6 +20,7 @@ import (
 	"github.com/alex-ht/pinchbench-hermes/internal/agent/hermes"
 	"github.com/alex-ht/pinchbench-hermes/internal/grade"
 	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
+	"github.com/alex-ht/pinchbench-hermes/internal/judge"
 	"github.com/alex-ht/pinchbench-hermes/internal/result"
 	"github.com/alex-ht/pinchbench-hermes/internal/suite"
 	"github.com/alex-ht/pinchbench-hermes/internal/task"
@@ -29,26 +30,32 @@ import (
 
 // Config is one invocation of `pinch run`.
 type Config struct {
-	AgentName  string
-	Model      string
-	Provider   string
-	SuiteDir   string
-	OutDir     string
-	TmpDir     string
-	Jobs       int
-	Trials     int
-	ShardIndex int
-	ShardCount int
-	HermesBin  string
-	TaskIDs    []string
-	Resume     bool
-	Force      bool
-	Limits     isolate.Limits
-	Python     string
-	ExtraEnv   map[string]string
-	KeepTmp    bool
-	IdleExit   int
-	Logf       func(string, ...any)
+	AgentName        string
+	Model            string
+	Provider         string
+	SuiteDir         string
+	OutDir           string
+	TmpDir           string
+	Jobs             int
+	Trials           int
+	ShardIndex       int
+	ShardCount       int
+	HermesBin        string
+	TaskIDs          []string
+	Resume           bool
+	Force            bool
+	SkipPreflight    bool
+	JudgeModel       string
+	JudgeProvider    string
+	JudgeJobs        int
+	JudgeTimeout     time.Duration
+	PreflightTimeout time.Duration
+	Limits           isolate.Limits
+	Python           string
+	ExtraEnv         map[string]string
+	KeepTmp          bool
+	IdleExit         int
+	Logf             func(string, ...any)
 }
 
 // Run executes the suite. It returns the number of infra errors so the CLI
@@ -71,6 +78,12 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	}
 	if cfg.Python == "" {
 		cfg.Python = "python3"
+	}
+	if cfg.PreflightTimeout <= 0 {
+		cfg.PreflightTimeout = 120 * time.Second
+	}
+	if cfg.JudgeTimeout <= 0 {
+		cfg.JudgeTimeout = judge.DefaultTimeout
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
@@ -112,10 +125,20 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 		},
 		Iso: iso,
 	}
+	if err := ad.ResolveBin(); err != nil {
+		return result.RunInfo{}, err
+	}
 	agentVersion, err := ad.Version(ctx)
 	if err != nil {
-		cfg.Logf("agent version probe failed: %v", err)
-		agentVersion = "unknown"
+		info := result.RunInfo{
+			RunnerVersion: version.Version,
+			SuiteHash:     s.Hash,
+			Model:         cfg.Model,
+			Provider:      cfg.Provider,
+			StartupError:  err.Error(),
+		}
+		_ = result.WriteRun(filepath.Join(cfg.OutDir, "run.json"), info)
+		return info, fmt.Errorf("agent version probe failed: %w", err)
 	}
 
 	host, _ := os.Hostname()
@@ -147,20 +170,33 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 			info.StartedAt = prev.StartedAt
 		}
 		info.ResumedAt = append(append([]string{}, prev.ResumedAt...), now.Format(time.RFC3339))
+		info.Segments = append([]result.Segment{}, prev.Segments...)
+		if len(info.Segments) == 0 && prev.WallClockSeconds > 0 {
+			info.Segments = []result.Segment{{
+				StartedAt: prev.StartedAt, FinishedAt: prev.FinishedAt, Seconds: prev.WallClockSeconds,
+			}}
+		}
 	}
+	info.JudgeModel = cfg.JudgeModel
+	info.JudgeProvider = cfg.JudgeProvider
 	if err := result.WriteRun(runPath, info); err != nil {
 		return info, err
 	}
 
-	if err := preflight(ctx, cfg, iso, ad, runTmp); err != nil {
-		info.PreflightError = err.Error()
-		info.FinishedAt = time.Now().UTC().Format(time.RFC3339)
-		info.WallClockSeconds = wallSeconds(info.StartedAt)
-		_ = result.WriteRun(runPath, info)
-		return info, err
-	}
-
 	jsonlPath := filepath.Join(cfg.OutDir, "trials.jsonl")
+	var preUsage *agent.Usage
+	if !cfg.SkipPreflight {
+		preUsage, err = preflight(ctx, cfg, iso, ad, runTmp)
+		if err != nil {
+			info.PreflightError = err.Error()
+			n := recordPreflightAbort(cfg, tasks, jsonlPath, agentVersion, s, err)
+			all, _ := result.ReadTrials(jsonlPath)
+			info.Summary = result.Summarize(all)
+			info = finishInvocation(info, now, preUsage, all)
+			_ = result.WriteRun(runPath, info)
+			return info, fmt.Errorf("preflight failed; aborted before any task turn (%d tasks recorded as infra_error/preflight): %w", n, err)
+		}
+	}
 	done := map[string]bool{}
 	if cfg.Resume {
 		existing, err := result.ReadTrials(jsonlPath)
@@ -190,8 +226,19 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 		}
 	}
 
+	if cfg.JudgeJobs < 1 {
+		cfg.JudgeJobs = 2
+	}
+	jclient, err := newJudgeClient(cfg)
+	if err != nil {
+		return info, err
+	}
+	if err := requireJudge(tasks, cfg); err != nil {
+		return info, err
+	}
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, cfg.Jobs)
+	agentSem := make(chan struct{}, cfg.Jobs)
+	judgeSem := make(chan struct{}, cfg.JudgeJobs)
 	var mu sync.Mutex
 	var runErr error
 	for _, job := range jobs {
@@ -199,11 +246,9 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 			break
 		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(job unit) {
 			defer wg.Done()
-			defer func() { <-sem }()
-			rec := executeTrial(ctx, cfg, iso, ad, s, job, runTmp, agentVersion)
+			rec := executeTrial(ctx, cfg, iso, ad, s, job, runTmp, agentVersion, agentSem, judgeSem, jclient)
 			if err := result.AppendJSONL(jsonlPath, rec); err != nil {
 				mu.Lock()
 				if runErr == nil {
@@ -223,9 +268,7 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 		return info, err
 	}
 	info.Summary = result.Summarize(all)
-	info.TotalCostUSD = totalCost(all)
-	info.FinishedAt = time.Now().UTC().Format(time.RFC3339)
-	info.WallClockSeconds = wallSeconds(info.StartedAt)
+	info = finishInvocation(info, now, preUsage, all)
 	if err := result.WriteRun(filepath.Join(cfg.OutDir, "run.json"), info); err != nil {
 		return info, err
 	}
@@ -235,13 +278,68 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	return info, nil
 }
 
+// recordPreflightAbort writes one retryable infra_error per task this shard
+// would have run, so a preflight timeout shows up in trials.jsonl instead of
+// an empty run.
+func recordPreflightAbort(cfg Config, tasks []task.Task, jsonlPath, agentVersion string, s suite.Suite, cause error) int {
+	done := map[string]bool{}
+	if cfg.Resume {
+		existing, err := result.ReadTrials(jsonlPath)
+		if err == nil {
+			for _, tr := range result.Latest(existing) {
+				if result.Done(tr) {
+					done[result.Key(tr.TaskID, tr.Trial)] = true
+				}
+			}
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	n := 0
+	seq := 0
+	trials := cfg.Trials
+	if trials < 1 {
+		trials = 1
+	}
+	for _, t := range tasks {
+		for trial := 0; trial < trials; trial++ {
+			if seq%cfg.ShardCount == cfg.ShardIndex && !done[result.Key(t.ID, trial)] {
+				rec := result.Trial{
+					TaskID:        t.ID,
+					Trial:         trial,
+					Status:        agent.StatusInfraError,
+					MaxScore:      1,
+					Reason:        "preflight",
+					Retryable:     true,
+					Agent:         "hermes",
+					AgentVersion:  agentVersion,
+					Model:         cfg.Model,
+					Provider:      cfg.Provider,
+					StartedAt:     now,
+					FinishedAt:    now,
+					RunnerVersion: version.Version,
+					SuiteHash:     s.Hash,
+					Category:      t.Category,
+					Error:         cause.Error(),
+				}
+				if err := result.AppendJSONL(jsonlPath, rec); err == nil {
+					n++
+				}
+			}
+			seq++
+		}
+	}
+	return n
+}
+
 type unit struct {
 	task  task.Task
 	trial int
 }
 
-func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Adapter, s suite.Suite, job unit, runTmp, agentVersion string) result.Trial {
-	started := time.Now().UTC()
+func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Adapter, s suite.Suite, job unit, runTmp, agentVersion string, agentSem, judgeSem chan struct{}, jclient *judge.Client) result.Trial {
+	// The timeout starts when this trial holds an agent slot. Time spent
+	// queued on agentSem is not part of the task budget.
+	var started time.Time
 	rec := result.Trial{
 		TaskID:        job.task.ID,
 		Trial:         job.trial,
@@ -251,16 +349,46 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 		AgentVersion:  agentVersion,
 		Model:         cfg.Model,
 		Provider:      cfg.Provider,
-		StartedAt:     started.Format(time.RFC3339),
 		RunnerVersion: version.Version,
 		SuiteHash:     s.Hash,
+		Category:      job.task.Category,
 		Retryable:     true,
 	}
 	finish := func() result.Trial {
+		if started.IsZero() {
+			started = time.Now().UTC()
+		}
+		rec.StartedAt = started.Format(time.RFC3339)
 		rec.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		rec.DurationMS = time.Since(started).Milliseconds()
 		return rec
 	}
+	if job.task.Skip {
+		rec.Status = agent.StatusSkipped
+		rec.Reason = job.task.SkipReason
+		rec.Retryable = false
+		rec.Score = nil
+		return finish()
+	}
+	if agentSem != nil {
+		select {
+		case agentSem <- struct{}{}:
+		case <-ctx.Done():
+			rec.Status = agent.StatusInfraError
+			rec.Reason = "interrupted"
+			rec.Retryable = true
+			return finish()
+		}
+	}
+	started = time.Now().UTC()
+	released := false
+	releaseAgent := func() {
+		if agentSem != nil && !released {
+			released = true
+			<-agentSem
+		}
+	}
+	defer releaseAgent()
 	id := job.task.ID + "-" + fmt.Sprint(job.trial) + "-" + randomID()
 	env, err := iso.Prepare(ctx, id, runTmp)
 	if err != nil {
@@ -395,12 +523,15 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 		retryable = true
 		rec.Error = collectErr.Error()
 	}
-	if doGrade && job.task.GradingType != "automated" {
+	releaseAgent()
+	needAuto := job.task.GradingType == "automated" || job.task.GradingType == "hybrid" || job.task.GradingType == ""
+	needJudge := job.task.GradingType == "llm_judge" || job.task.GradingType == "hybrid"
+	if doGrade && needJudge && jclient == nil {
 		class = agent.StatusInfraError
-		reason = "judge_not_in_m1"
+		reason = "judge_not_configured"
 		doGrade = false
 		retryable = false
-		rec.Error = "LLM judge is not part of M1; automated graders only"
+		rec.Error = "task needs an LLM judge; pass --judge-model"
 	}
 
 	art := filepath.Join(cfg.OutDir, "artifacts", fmt.Sprintf("%s__t%d", job.task.ID, job.trial))
@@ -415,7 +546,11 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 		}{Events: collected.Events}, "", "  ")
 		_ = os.WriteFile(filepath.Join(env.Root, "trace.json"), append(body, '\n'), 0o644)
 	}
-	if doGrade {
+	diffPath := filepath.Join(env.Root, "workspace.diff")
+	_ = writeDiff(initial, env.Workspace, diffPath)
+	var autoScore *float64
+	var judgeScore *float64
+	if doGrade && needAuto {
 		gctx := map[string]any{
 			"run_started_at": started.Format(time.RFC3339),
 			"task_id":        job.task.ID,
@@ -447,16 +582,51 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 			_ = os.WriteFile(filepath.Join(env.Root, "grader_stderr.txt"), []byte(msg), 0o644)
 		} else {
 			score := gres.Score
-			rec.Score = &score
+			autoScore = &score
+			rec.AutoScore = autoScore
+			rec.AutoBreakdown = gres.Scores
 			rec.Breakdown = gres.Scores
-			if class == "completed" {
-				class = agent.StatusScored
-				reason = "completed"
-			}
 			_ = os.WriteFile(filepath.Join(env.Root, "grader_stdout.json"), []byte(gres.Stdout), 0o644)
 		}
 	}
-	_ = writeDiff(initial, env.Workspace, filepath.Join(env.Root, "workspace.diff"))
+	if doGrade && needJudge {
+		if judgeSem != nil {
+			select {
+			case judgeSem <- struct{}{}:
+			case <-ctx.Done():
+				class = agent.StatusInfraError
+				reason = "interrupted"
+				retryable = true
+				doGrade = false
+			}
+			if doGrade {
+				defer func() { <-judgeSem }()
+			}
+		}
+		if doGrade {
+			js, jb, ju, err := runJudge(ctx, cfg, jclient, job.task, collected.Events, env.Workspace, diffPath, env.Root)
+			if err != nil {
+				class = agent.StatusInfraError
+				reason, retryable = judge.ClassifyError(err)
+				doGrade = false
+				rec.Error = err.Error()
+			} else {
+				judgeScore = &js
+				rec.JudgeScore = judgeScore
+				rec.JudgeBreakdown = jb
+				rec.JudgeUsage = ju
+				rec.JudgeModel = cfg.JudgeModel
+			}
+		}
+	}
+	if doGrade {
+		score := combineScores(job.task, autoScore, judgeScore)
+		rec.Score = &score
+		if class == "completed" {
+			class = agent.StatusScored
+			reason = "completed"
+		}
+	}
 	_ = copyArtifacts(env.Root, art)
 	rec.Status = class
 	rec.Reason = reason
@@ -627,16 +797,25 @@ func totalCost(trials []result.Trial) float64 {
 	return sum
 }
 
-func wallSeconds(started string) float64 {
-	t, err := time.Parse(time.RFC3339, started)
-	if err != nil {
-		return 0
+func finishInvocation(info result.RunInfo, started time.Time, pre *agent.Usage, trials []result.Trial) result.RunInfo {
+	finished := time.Now().UTC()
+	info.FinishedAt = finished.Format(time.RFC3339)
+	seg := result.Segment{
+		StartedAt:  started.Format(time.RFC3339),
+		FinishedAt: info.FinishedAt,
+		Seconds:    finished.Sub(started).Seconds(),
 	}
-	secs := time.Since(t).Seconds()
-	if secs < 0 {
-		return 0
+	info.Segments = append(info.Segments, seg)
+	info.WallClockSeconds = 0
+	for _, s := range info.Segments {
+		info.WallClockSeconds += s.Seconds
 	}
-	return secs
+	total, status, preCost, preStatus := result.RollupCost(trials, pre)
+	info.TotalCostUSD = total
+	info.CostStatus = status
+	info.PreflightCostUSD = preCost
+	info.PreflightCostStatus = preStatus
+	return info
 }
 
 func fmtScore(p *float64) string {

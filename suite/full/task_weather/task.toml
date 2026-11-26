@@ -1,0 +1,15 @@
+id = "task_weather"
+name = "Weather Script Creation"
+category = "coding"
+grading_type = "automated"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = true
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = "Create a Python script called weather.py that fetches weather data for San Francisco using the wttr.in API and prints a summary."

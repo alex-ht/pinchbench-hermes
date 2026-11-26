@@ -1,0 +1,32 @@
+id = "task_log_hdfs_failures"
+name = "HDFS DataNode Log - Block and Replication Failure Analysis"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the HDFS DataNode log at `hdfs_datanode.log` and identify any block operation failures, replication issues, or error conditions. The log is from an HDFS cluster and contains DataNode, FSNamesystem, and PacketResponder entries.
+
+Your report should include:
+
+1. **Log Overview**: Total entries, date/time range, log level distribution (INFO, WARN, ERROR)
+2. **Block Operation Summary**: Count of block receives, allocations, stored block confirmations, and replications
+3. **Error and Warning Analysis**: List any WARN or ERROR level entries with details
+4. **Replication Activity**: Detail all replication requests — which blocks are being replicated, from where to where?
+5. **Failed or Incomplete Operations**: Are there any blocks where receive started but confirmation was never logged?
+6. **Health Assessment**: Based on the log, is the HDFS cluster operating normally?
+
+Write the report to `hdfs_failure_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/hdfs_datanode.log"
+dest = "hdfs_datanode.log"

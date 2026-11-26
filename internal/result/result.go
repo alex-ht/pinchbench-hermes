@@ -37,6 +37,13 @@ type Trial struct {
 	Error             string             `json:"error,omitempty"`
 	RunnerVersion     string             `json:"runner_version"`
 	SuiteHash         string             `json:"suite_hash"`
+	Category          string             `json:"category,omitempty"`
+	AutoScore         *float64           `json:"auto_score,omitempty"`
+	JudgeScore        *float64           `json:"judge_score,omitempty"`
+	AutoBreakdown     map[string]float64 `json:"auto_breakdown,omitempty"`
+	JudgeBreakdown    map[string]float64 `json:"judge_breakdown,omitempty"`
+	JudgeModel        string             `json:"judge_model,omitempty"`
+	JudgeUsage        *agent.Usage       `json:"judge_usage,omitempty"`
 	Turns             []Turn             `json:"turns,omitempty"`
 }
 
@@ -56,30 +63,38 @@ type Summary struct {
 	Scored      int      `json:"scored"`
 	AgentFailed int      `json:"agent_failed"`
 	InfraError  int      `json:"infra_error"`
+	Skipped     int      `json:"skipped"`
 	MeanScore   *float64 `json:"mean_score"`
 }
 
 // RunInfo is run.json.
 type RunInfo struct {
-	RunnerVersion    string   `json:"runner_version"`
-	SuiteHash        string   `json:"suite_hash"`
-	SuiteName        string   `json:"suite_name"`
-	SuitePath        string   `json:"suite_path"`
-	Agent            Agent    `json:"agent"`
-	Model            string   `json:"model"`
-	Provider         string   `json:"provider"`
-	StartedAt        string   `json:"started_at"`
-	ResumedAt        []string `json:"resumed_at,omitempty"`
-	FinishedAt       string   `json:"finished_at,omitempty"`
-	WallClockSeconds float64  `json:"wall_clock_seconds"`
-	TotalCostUSD     float64  `json:"total_cost_usd"`
-	PreflightError   string   `json:"preflight_error,omitempty"`
-	Parallelism      int      `json:"parallelism"`
-	Shard            Shard    `json:"shard"`
-	Hostname         string   `json:"hostname,omitempty"`
-	Trials           int      `json:"trials"`
-	Summary          Summary  `json:"summary"`
-	Sources          []string `json:"sources,omitempty"`
+	RunnerVersion       string    `json:"runner_version"`
+	SuiteHash           string    `json:"suite_hash"`
+	SuiteName           string    `json:"suite_name"`
+	SuitePath           string    `json:"suite_path"`
+	Agent               Agent     `json:"agent"`
+	Model               string    `json:"model"`
+	Provider            string    `json:"provider"`
+	StartedAt           string    `json:"started_at"`
+	ResumedAt           []string  `json:"resumed_at,omitempty"`
+	FinishedAt          string    `json:"finished_at,omitempty"`
+	WallClockSeconds    float64   `json:"wall_clock_seconds"`
+	Segments            []Segment `json:"segments,omitempty"`
+	TotalCostUSD        float64   `json:"total_cost_usd"`
+	CostStatus          string    `json:"cost_status,omitempty"`
+	PreflightCostUSD    float64   `json:"preflight_cost_usd"`
+	PreflightCostStatus string    `json:"preflight_cost_status,omitempty"`
+	PreflightError      string    `json:"preflight_error,omitempty"`
+	StartupError        string    `json:"startup_error,omitempty"`
+	JudgeModel          string    `json:"judge_model,omitempty"`
+	JudgeProvider       string    `json:"judge_provider,omitempty"`
+	Parallelism         int       `json:"parallelism"`
+	Shard               Shard     `json:"shard"`
+	Hostname            string    `json:"hostname,omitempty"`
+	Trials              int       `json:"trials"`
+	Summary             Summary   `json:"summary"`
+	Sources             []string  `json:"sources,omitempty"`
 }
 
 // ReadRun loads run.json. A missing file returns nil, nil.
@@ -121,6 +136,14 @@ func ResumeMismatch(prev RunInfo, model, provider, agentVersion, suiteHash strin
 type Agent struct {
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
+}
+
+// Segment is one process invocation. Wall-clock time is the sum of
+// segments, so idle time between resumes is not counted.
+type Segment struct {
+	StartedAt  string  `json:"started_at"`
+	FinishedAt string  `json:"finished_at,omitempty"`
+	Seconds    float64 `json:"seconds"`
 }
 
 // Shard is the --shard i/N slice this process ran.
@@ -201,7 +224,7 @@ func Latest(trials []Trial) map[string]Trial {
 // Infra errors are re-runnable. Scored and agent-failed trials are kept.
 func Done(tr Trial) bool {
 	switch tr.Status {
-	case agent.StatusScored, agent.StatusAgentFailed:
+	case agent.StatusScored, agent.StatusAgentFailed, agent.StatusSkipped:
 		return true
 	default:
 		return false
@@ -222,8 +245,10 @@ func Summarize(trials []Trial) Summary {
 			sum.AgentFailed++
 		case agent.StatusInfraError:
 			sum.InfraError++
+		case agent.StatusSkipped:
+			sum.Skipped++
 		}
-		if tr.Score != nil && tr.Status != agent.StatusInfraError {
+		if tr.Score != nil && tr.Status != agent.StatusInfraError && tr.Status != agent.StatusSkipped {
 			total += *tr.Score
 			n++
 		}
@@ -233,6 +258,60 @@ func Summarize(trials []Trial) Summary {
 		sum.MeanScore = &mean
 	}
 	return sum
+}
+
+// RollupCost sums known dollar costs from trials and the preflight turn.
+// Turns whose cost_status is unknown are excluded from the sum and make the
+// status partial or unknown instead of pretending the cost was zero.
+func RollupCost(trials []Trial, pre *agent.Usage) (total float64, status string, preCost float64, preStatus string) {
+	known, unknown := 0, 0
+	add := func(u *agent.Usage, required bool) {
+		if u == nil {
+			if required {
+				unknown++
+			}
+			return
+		}
+		if u.CostStatus == "cached" {
+			return
+		}
+		if u.CostStatus == "unknown" {
+			unknown++
+			return
+		}
+		total += u.EstimatedCostUSD
+		known++
+	}
+	for _, tr := range Latest(trials) {
+		if tr.Status == agent.StatusSkipped {
+			continue
+		}
+		add(tr.Usage, true)
+		add(tr.JudgeUsage, tr.JudgeModel != "")
+	}
+	if pre != nil {
+		if pre.CostStatus == "unknown" {
+			preStatus = "unknown"
+			unknown++
+		} else {
+			preStatus = pre.CostStatus
+			if preStatus == "" {
+				preStatus = "estimated"
+			}
+			preCost = pre.EstimatedCostUSD
+			total += preCost
+			known++
+		}
+	}
+	switch {
+	case unknown == 0:
+		status = "complete"
+	case known == 0:
+		status = "unknown"
+	default:
+		status = "partial"
+	}
+	return total, status, preCost, preStatus
 }
 
 // WriteRun writes run.json.

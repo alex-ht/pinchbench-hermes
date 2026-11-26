@@ -1,0 +1,32 @@
+id = "task_log_ssh_successful"
+name = "SSH Auth Log - Successful Authentication Summary"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the OpenSSH authentication log at `auth.log` and produce a report focused on successful authentications. Among the noise of failed attempts, identify all legitimate access.
+
+Your report should include:
+
+1. **Successful Logins**: List every successful authentication with timestamp, username, source IP, port, and authentication method
+2. **Success vs Failure Ratio**: What percentage of all authentication attempts succeeded?
+3. **Legitimate User Profile**: For each successfully authenticated user, describe their access pattern
+4. **Session Activity**: Any evidence of what happened after login (session opened/closed events)?
+5. **Source IP Validation**: Is the successful login IP associated with any failed attempts as well?
+6. **Anomaly Check**: Does the successful login appear legitimate, or does it look suspicious (e.g., coming from an IP that was also brute-forcing)?
+
+Write the report to `successful_auth_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/auth.log"
+dest = "auth.log"

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +27,10 @@ type Message struct {
 	Content string `json:"content"`
 }
 
+// DefaultTimeout is the judge HTTP client deadline. Reasoning models
+// regularly need more than two minutes for one completion.
+const DefaultTimeout = 300 * time.Second
+
 // Config is resolved from the environment by FromEnv.
 type Config struct {
 	Provider   string // azure, openrouter, openai
@@ -33,6 +38,7 @@ type Config struct {
 	APIKey     string
 	Model      string
 	APIVersion string // Azure only
+	Timeout    time.Duration
 }
 
 // FromEnv reads judge configuration.
@@ -112,18 +118,38 @@ type Client struct {
 	HTTP   *http.Client
 }
 
+// Completion is one judge response plus token accounting.
+type Completion struct {
+	Content          string
+	PromptTokens     int
+	CompletionTokens int
+	CostUSD          float64
+	// CostStatus is "estimated" when the provider reported a dollar cost,
+	// otherwise "unknown".
+	CostStatus string
+}
+
 // Complete sends messages and returns the assistant text.
 func (c Client) Complete(ctx context.Context, messages []Message) (string, error) {
+	got, err := c.CompleteDetail(ctx, messages)
+	if err != nil {
+		return "", err
+	}
+	return got.Content, nil
+}
+
+// CompleteDetail is Complete plus token and cost fields from the response.
+func (c Client) CompleteDetail(ctx context.Context, messages []Message) (Completion, error) {
 	if c.Config.Model == "" {
-		return "", fmt.Errorf("judge model is empty")
+		return Completion{}, fmt.Errorf("judge model is empty")
 	}
 	httpc := c.HTTP
 	if httpc == nil {
-		httpc = &http.Client{Timeout: 120 * time.Second}
+		httpc = &http.Client{Timeout: c.httpTimeout()}
 	}
 	endpoint, headers, err := c.endpoint()
 	if err != nil {
-		return "", err
+		return Completion{}, err
 	}
 	// Temperature is intentionally absent. Callers cannot set it.
 	body := map[string]any{
@@ -139,14 +165,14 @@ func (c Client) Complete(ctx context.Context, messages []Message) (string, error
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return "", err
+		return Completion{}, err
 	}
 	if bytes.Contains(payload, []byte(`"temperature"`)) {
-		return "", fmt.Errorf("refusing to send temperature")
+		return Completion{}, fmt.Errorf("refusing to send temperature")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return "", err
+		return Completion{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
@@ -154,15 +180,15 @@ func (c Client) Complete(ctx context.Context, messages []Message) (string, error
 	}
 	resp, err := httpc.Do(req)
 	if err != nil {
-		return "", err
+		return Completion{}, err
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return "", err
+		return Completion{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("judge http %d: %s", resp.StatusCode, truncate(string(respBody), 500))
+		return Completion{}, &StatusError{Code: resp.StatusCode, Body: string(respBody)}
 	}
 	var parsed struct {
 		Choices []struct {
@@ -172,12 +198,36 @@ func (c Client) Complete(ctx context.Context, messages []Message) (string, error
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return "", err
+		return Completion{}, err
 	}
 	if len(parsed.Choices) == 0 {
-		return "", fmt.Errorf("judge response has no choices")
+		return Completion{}, fmt.Errorf("judge response has no choices")
 	}
-	return parsed.Choices[0].Message.Content, nil
+	out := Completion{Content: parsed.Choices[0].Message.Content, CostStatus: "unknown"}
+	var usage struct {
+		PromptTokens     int     `json:"prompt_tokens"`
+		CompletionTokens int     `json:"completion_tokens"`
+		Cost             float64 `json:"cost"`
+		TotalCost        float64 `json:"total_cost"`
+	}
+	// Re-parse usage from the raw body. Missing usage leaves cost unknown.
+	var wrap struct {
+		Usage json.RawMessage `json:"usage"`
+	}
+	if json.Unmarshal(respBody, &wrap) == nil && len(wrap.Usage) > 0 {
+		_ = json.Unmarshal(wrap.Usage, &usage)
+		out.PromptTokens = usage.PromptTokens
+		out.CompletionTokens = usage.CompletionTokens
+		switch {
+		case usage.Cost > 0:
+			out.CostUSD = usage.Cost
+			out.CostStatus = "estimated"
+		case usage.TotalCost > 0:
+			out.CostUSD = usage.TotalCost
+			out.CostStatus = "estimated"
+		}
+	}
+	return out, nil
 }
 
 func (c Client) endpoint() (string, map[string]string, error) {
@@ -206,4 +256,67 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+func (c Client) httpTimeout() time.Duration {
+	if c.Config.Timeout > 0 {
+		return c.Config.Timeout
+	}
+	return DefaultTimeout
+}
+
+// StatusError is a non-2xx judge HTTP response.
+type StatusError struct {
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("judge http %d: %s", e.Code, truncate(e.Body, 500))
+}
+
+// Permanent is true for deterministic request failures: context-length and
+// invalid-request 400s, and 413 payload-too-large. Those will not succeed
+// on a resume of the same prompt.
+func (e *StatusError) Permanent() bool {
+	if e == nil {
+		return false
+	}
+	if e.Code == 413 {
+		return true
+	}
+	if e.Code != 400 {
+		return false
+	}
+	return contextLimited(e.Body) || invalidRequest(e.Body)
+}
+
+// ClassifyError maps a judge failure onto a trial reason and retry bit.
+func ClassifyError(err error) (reason string, retryable bool) {
+	var se *StatusError
+	if errors.As(err, &se) && se.Permanent() {
+		if se.Code == 413 || contextLimited(se.Body) {
+			return "judge_context_limit", false
+		}
+		return "judge_invalid_request", false
+	}
+	return "judge", true
+}
+
+func contextLimited(body string) bool {
+	s := strings.ToLower(body)
+	for _, p := range []string{
+		"context length", "context_length", "maximum context", "context window",
+		"too many tokens", "token limit", "prompt is too long", "maximum tokens",
+	} {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func invalidRequest(body string) bool {
+	s := strings.ToLower(body)
+	return strings.Contains(s, "invalid_request") || strings.Contains(s, "invalid request")
 }

@@ -1,0 +1,20 @@
+id = "task_earnings_analysis"
+name = "Earnings Analysis"
+category = "analysis"
+grading_type = "automated"
+timeout_seconds = 240
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = true
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+How many basis points did GitLab beat or miss Q3 2025 margin guidance?
+
+Research the underlying earnings release or transcript, determine the relevant guided margin and the actual reported margin, and save your answer to `gitlab_margin_guidance.txt`.
+
+Include the actual margin, the guided margin, and the basis point beat or miss.'''

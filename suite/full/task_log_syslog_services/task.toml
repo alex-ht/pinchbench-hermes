@@ -1,0 +1,32 @@
+id = "task_log_syslog_services"
+name = "Linux Syslog - Service Start/Stop Summary"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Linux syslog at `syslog.log` and produce a summary of all service start and stop events. The log is from a server named "combo" running Linux 2.6.
+
+Your report should include:
+
+1. **Service Inventory**: List every service mentioned in the log with startup or shutdown events
+2. **System Boot Events**: Identify all system boots/restarts by finding clusters of service startups
+3. **Per-Service Status**: For each service, list all start/stop events with timestamps
+4. **CUPS Special Case**: The CUPS print service has frequent restarts — document its pattern separately
+5. **Service Dependencies**: Based on startup ordering, infer which services start first (core OS) vs later (applications)
+6. **Uptime Estimate**: Based on boot events, estimate the server's uptime between restarts
+
+Write the report to `service_status_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/syslog.log"
+dest = "syslog.log"

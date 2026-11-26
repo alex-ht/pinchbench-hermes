@@ -1,0 +1,30 @@
+id = "task_gws_cross_service"
+name = "GWS Cross-Service Workflow"
+category = "integrations"
+grading_type = "hybrid"
+timeout_seconds = 300
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+skip = true
+skip_reason = "requires the gws CLI and an fws Google Workspace mock, which pinch trials do not provision"
+
+[weights]
+automated = 0.6
+llm_judge = 0.4
+
+[capabilities]
+gws = true
+credentials = true
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+You have access to a Google Workspace account through the `gws` CLI tool (`gws --help` for usage).
+
+You received an email from alice@company.com about a "Q3 Planning Meeting". Do the following:
+
+1. Find and read that email to get the meeting details
+2. Create a calendar event for the meeting based on what you find in the email
+3. Find the "Q3 Planning Agenda" document in Drive and share it with bob@company.com (reader access)
+4. Save a summary of what you did to `actions.md`'''

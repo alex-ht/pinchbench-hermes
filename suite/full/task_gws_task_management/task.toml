@@ -1,0 +1,30 @@
+id = "task_gws_task_management"
+name = "GWS Task Management"
+category = "integrations"
+grading_type = "hybrid"
+timeout_seconds = 300
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+skip = true
+skip_reason = "requires the gws CLI and an fws Google Workspace mock, which pinch trials do not provision"
+
+[weights]
+automated = 0.6
+llm_judge = 0.4
+
+[capabilities]
+gws = true
+credentials = true
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+You have access to a Google Workspace account through the `gws` CLI tool (`gws --help` for usage).
+
+Manage your tasks based on what's in your inbox:
+
+1. Check your current task list and mark any already-completed items as done
+2. Read your recent emails to find action items
+3. Create a new task for each action item you find in the emails
+4. Save a summary to `task_summary.md` listing what tasks you found, created, and completed'''

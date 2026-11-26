@@ -151,6 +151,17 @@ func sweepProc(env Environment) (SweepReport, error) {
 		names = append(names, p.name)
 		_ = syscall.Kill(p.pid, syscall.SIGKILL)
 	}
+	// SIGKILL leaves a zombie until the parent reaps it. /proc still
+	// shows that pid, so wait until the tagged entries disappear.
+	reapDeadline := time.Now().Add(500 * time.Millisecond)
+	for len(left) > 0 && time.Now().Before(reapDeadline) {
+		time.Sleep(20 * time.Millisecond)
+		still, err := listTagged(env)
+		if err != nil {
+			break
+		}
+		left = still
+	}
 	return SweepReport{Killed: names}, nil
 }
 

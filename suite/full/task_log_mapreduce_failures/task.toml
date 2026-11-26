@@ -1,0 +1,32 @@
+id = "task_log_mapreduce_failures"
+name = "MapReduce Log - Failed Task Analysis"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Hadoop MapReduce application log at `mapreduce.log` and identify any task failures, errors, or anomalies. Focus on anything that went wrong during execution.
+
+Your report should include:
+
+1. **Error and Warning Entries**: List all WARN and ERROR level log entries with full context
+2. **Task Retries**: Identify any tasks that required multiple attempts (look for attempt numbers > 0)
+3. **Root Cause Analysis**: For each error, explain the likely cause
+4. **I/O Errors**: Detail any IOException or network-related failures
+5. **Impact Assessment**: Did any failures impact the overall job result?
+6. **Failure Prevention**: Recommend changes to prevent these failures in future runs
+
+Write the report to `mapreduce_failures.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/mapreduce.log"
+dest = "mapreduce.log"

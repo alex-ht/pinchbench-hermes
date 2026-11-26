@@ -1,0 +1,32 @@
+id = "task_log_nginx_user_agents"
+name = "Nginx Access Log - User Agent Analysis"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Nginx JSON access log at `nginx_access.log` and produce a comprehensive user agent analysis. Each line is a JSON object with fields: `time`, `remote_ip`, `remote_user`, `request`, `response`, `bytes`, `referrer`, `agent`.
+
+Your report should include:
+
+1. **Unique User Agents**: Total count of distinct user agent strings
+2. **User Agent Ranking**: List all user agents sorted by request count, with count and percentage
+3. **Client Type Classification**: Categorize agents into types (package managers, web browsers, bots/crawlers, command-line tools, unknown/empty)
+4. **Agent-to-IP Mapping**: For each user agent, how many unique IPs use it?
+5. **Success vs Error Rate by Agent**: For each agent, what percentage of requests result in errors (4xx/5xx)?
+6. **Conclusions**: What type of server is this based on the user agent profile?
+
+Write the report to `user_agent_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/nginx_access.log"
+dest = "nginx_access.log"

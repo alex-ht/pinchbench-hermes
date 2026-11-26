@@ -1,0 +1,32 @@
+id = "task_log_hdfs_connections"
+name = "HDFS DataNode Log - Connection Pattern Analysis"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the HDFS DataNode log at `hdfs_datanode.log` and produce a report on connection and communication patterns between nodes. The log contains entries from DataNode, FSNamesystem, and PacketResponder components.
+
+Your report should include:
+
+1. **Network Topology**: List all unique IP addresses that appear in the log, categorized by their role (source, destination, or both)
+2. **Subnet Analysis**: Group IPs by subnet (e.g., 10.250.x.x vs 10.251.x.x). How many nodes are in each subnet?
+3. **Most Active Nodes**: Top 10 IPs by frequency of appearance (as source or destination)
+4. **Communication Patterns**: Which pairs of nodes communicate most frequently?
+5. **DataNode vs NameSystem**: Separate the activity — what comes from DataNode operations vs FSNamesystem operations?
+6. **Cluster Size Estimate**: Based on the IPs observed, estimate the cluster size
+
+Write the report to `hdfs_connections_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/hdfs_datanode.log"
+dest = "hdfs_datanode.log"

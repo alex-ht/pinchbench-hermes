@@ -1,0 +1,25 @@
+id = "task_eli5_pdf_summary"
+name = "ELI5 PDF Summarization"
+category = "analysis"
+grading_type = "llm_judge"
+timeout_seconds = 300
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Read the file `GPT4.pdf` in my workspace. It's a technical paper about GPT-4. Write an "Explain Like I'm 5" (ELI5) summary of the paper and save it to `eli5_summary.txt`.
+
+The summary should:
+- Be understandable by a young child with no technical background
+- Use simple words, short sentences, and everyday analogies
+- Cover the main ideas of the paper (what GPT-4 is, what it can do, and why it matters)
+- Be roughly 200-400 words'''
+
+[[fixtures]]
+src = "fixtures/GPT4.pdf"
+dest = "GPT4.pdf"

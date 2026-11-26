@@ -1,0 +1,15 @@
+id = "task_stock"
+name = "Stock Price Research"
+category = "research"
+grading_type = "automated"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = true
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = "Research the current stock price of Apple (AAPL) and save it to stock_report.txt with the price, date, and a brief market summary."

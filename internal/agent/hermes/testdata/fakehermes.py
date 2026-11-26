@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -17,6 +18,9 @@ import uuid
 
 def main(argv: list[str]) -> int:
     if "--version" in argv or (len(argv) > 1 and argv[1] == "version"):
+        if os.environ.get("FAKE_VERSION_FAIL") == "1":
+            sys.stderr.write("fake version failed\n")
+            return 1
         if os.environ.get("FAKE_VERSION_SPAWN") == "1":
             _spawn_sleeper(os.environ.get("HERMES_HOME", ""))
         sys.stdout.write("Hermes Agent v9.9.9-fake (test)\n")
@@ -144,7 +148,15 @@ def chat(args: list[str], usage_file: str | None) -> int:
 
     emit({"type": "system", "subtype": "init", "model": opts["-m"], "session_id": ""})
 
-    if "PINCH_FAKE_SLEEP" in query:
+    if "single word ok" in query and os.environ.get("FAKE_PREFLIGHT_SLEEP"):
+        time.sleep(float(os.environ["FAKE_PREFLIGHT_SLEEP"]))
+    if "single word ok" in query and os.environ.get("FAKE_PREFLIGHT_NO_RESULT") == "1":
+        sys.stderr.write("preflight died\n")
+        return 143
+    ms = re.search(r"PINCH_FAKE_SLEEP_MS=(\d+)", query)
+    if ms:
+        time.sleep(int(ms.group(1)) / 1000.0)
+    elif "PINCH_FAKE_SLEEP" in query:
         ready = os.environ.get("FAKE_READY", "")
         if ready:
             open(ready, "w", encoding="utf-8").write("ready\n")
@@ -157,7 +169,7 @@ def chat(args: list[str], usage_file: str | None) -> int:
     error = ""
     rc = 0
     usage = {
-        "estimated_cost_usd": 0.0,
+        "estimated_cost_usd": float(os.environ.get("FAKE_COST", "0") or 0),
         "cost_status": "estimated",
         "input_tokens": 10,
         "output_tokens": 5,

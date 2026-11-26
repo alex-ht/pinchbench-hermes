@@ -1,0 +1,15 @@
+id = "task_events"
+name = "Tech Conference Research"
+category = "research"
+grading_type = "llm_judge"
+timeout_seconds = 300
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+network = true
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = "Find 5 upcoming tech conferences and create events.md with name, date, location, and website for each."

@@ -43,6 +43,10 @@ type Task struct {
 	MaxTurns       int
 	Toolsets       []string
 	Capabilities   map[string]bool
+	WeightAuto     float64
+	WeightJudge    float64
+	Skip           bool
+	SkipReason     string
 	Turns          []Turn
 	Fixtures       []Fixture
 	Private        []PrivateFile
@@ -51,6 +55,19 @@ type Task struct {
 }
 
 // Load reads task.toml from dir.
+func floatField(m map[string]any, key string) float64 {
+	switch n := m[key].(type) {
+	case float64:
+		return n
+	case int64:
+		return float64(n)
+	case int:
+		return float64(n)
+	default:
+		return 0
+	}
+}
+
 func Load(dir string) (Task, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "task.toml"))
 	if err != nil {
@@ -87,6 +104,18 @@ func Load(dir string) (Task, error) {
 		return Task{}, err
 	}
 	commit, _ := tomlutil.String(m, "upstream_commit")
+	skip, err := tomlutil.Bool(m, "skip", false)
+	if err != nil {
+		return Task{}, err
+	}
+	skipReason, _ := tomlutil.String(m, "skip_reason")
+	var weightAuto, weightJudge float64
+	if wt, err := tomlutil.Table(m, "weights"); err != nil {
+		return Task{}, err
+	} else if wt != nil {
+		weightAuto = floatField(wt, "automated")
+		weightJudge = floatField(wt, "llm_judge")
+	}
 	caps := map[string]bool{}
 	if tbl, err := tomlutil.Table(m, "capabilities"); err != nil {
 		return Task{}, err
@@ -162,9 +191,11 @@ func Load(dir string) (Task, error) {
 		}
 		private = append(private, PrivateFile{ID: pid, Src: src})
 	}
-	grader := filepath.Join(dir, "grader.py")
-	if _, err := os.Stat(grader); err != nil {
-		return Task{}, fmt.Errorf("%s: grader.py: %w", id, err)
+	if grading != "llm_judge" {
+		grader := filepath.Join(dir, "grader.py")
+		if _, err := os.Stat(grader); err != nil {
+			return Task{}, fmt.Errorf("%s: grader.py: %w", id, err)
+		}
 	}
 	return Task{
 		ID:             id,
@@ -176,6 +207,10 @@ func Load(dir string) (Task, error) {
 		MaxTurns:       maxTurns,
 		Toolsets:       toolsets,
 		Capabilities:   caps,
+		WeightAuto:     weightAuto,
+		WeightJudge:    weightJudge,
+		Skip:           skip,
+		SkipReason:     skipReason,
 		Turns:          turns,
 		Fixtures:       fixtures,
 		Private:        private,

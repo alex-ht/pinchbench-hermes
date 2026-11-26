@@ -1,0 +1,32 @@
+id = "task_log_hdfs_storage"
+name = "HDFS DataNode Log - Storage and Capacity Analysis"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the HDFS DataNode log at `hdfs_datanode.log` and produce a storage-focused analysis. Examine block sizes, data distribution across nodes, and storage patterns.
+
+Your report should include:
+
+1. **Data Volume**: Total bytes stored across all confirmed block receives (where size is known)
+2. **Block Size Distribution**: List all known block sizes, calculate min/max/mean/median
+3. **Data Distribution by Node**: For each node that confirmed receiving blocks (PacketResponder "Received" entries), total the bytes stored
+4. **Storage Path Analysis**: What storage paths are being used? (Extract from allocateBlock file paths)
+5. **Replication Factor**: Based on how many nodes receive the same block, what is the effective replication factor?
+6. **Capacity Planning**: Based on the data ingestion rate observed, estimate the storage needed for 1 hour of similar activity
+
+Write the report to `hdfs_storage_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/hdfs_datanode.log"
+dest = "hdfs_datanode.log"

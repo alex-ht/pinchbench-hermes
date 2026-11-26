@@ -1,0 +1,33 @@
+id = "task_log_syslog_auth_failures"
+name = "Linux Syslog - Authentication Failure Summary"
+category = "log_analysis"
+grading_type = "hybrid"
+timeout_seconds = 180
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+Analyze the Linux syslog at `syslog.log` and produce a comprehensive summary of all authentication failures. The log contains PAM authentication events from multiple services.
+
+Your report should include:
+
+1. **Total Auth Failures**: Count all authentication failure entries across all services
+2. **Failures by Service**: Break down failures by service (sshd, ftpd, login, su, etc.)
+3. **Failures by Source**: Top 10 source hosts/IPs generating the most failures
+4. **Targeted Users**: Which user accounts are being targeted in failed auth attempts?
+5. **Temporal Distribution**: When do most authentication failures occur? Any spikes?
+6. **FTP vs SSH Analysis**: Compare the authentication attack patterns across FTP and SSH — are the same sources attacking both?
+7. **Recommendations**: Based on the failure patterns, recommend specific security improvements
+
+Write the report to `auth_failures_report.md` as a well-structured markdown document.
+
+---'''
+
+[[fixtures]]
+src = "fixtures/syslog.log"
+dest = "syslog.log"

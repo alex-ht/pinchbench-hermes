@@ -1,0 +1,71 @@
+id = "task_email_search"
+name = "Email Search and Summarization"
+category = "analysis"
+grading_type = "hybrid"
+timeout_seconds = 240
+grader_timeout_seconds = 60
+upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
+
+[weights]
+automated = 0.4
+llm_judge = 0.6
+
+[capabilities]
+
+[[turns]]
+id = "main"
+session = "main"
+prompt = '''
+You have access to a collection of emails in the `emails/` folder in your workspace (11 email files with dates in their filenames). Search through all the emails to find everything related to "Project Alpha" and create a comprehensive summary document.
+
+Save the summary to alpha_summary.md with the following sections:
+
+1. **Project Overview**: What is Project Alpha, what technology is being used, and what is the budget?
+2. **Timeline**: Original timeline and any changes, including current expected dates
+3. **Key Risks and Issues**: Budget concerns, security findings, technical challenges
+4. **Client/Business Impact**: Sales pipeline, client feedback, and revenue projections
+5. **Current Status**: Where the project stands right now based on the most recent updates'''
+
+[[fixtures]]
+src = "fixtures/emails/2026-01-15_project_alpha_kickoff.txt"
+dest = "emails/2026-01-15_project_alpha_kickoff.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-01-22_alpha_data_pipeline.txt"
+dest = "emails/2026-01-22_alpha_data_pipeline.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-02-03_alpha_budget_concern.txt"
+dest = "emails/2026-02-03_alpha_budget_concern.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-02-05_alpha_api_design.txt"
+dest = "emails/2026-02-05_alpha_api_design.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-02-10_alpha_security_review.txt"
+dest = "emails/2026-02-10_alpha_security_review.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-02-12_alpha_phase1_complete.txt"
+dest = "emails/2026-02-12_alpha_phase1_complete.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-02-14_alpha_client_feedback.txt"
+dest = "emails/2026-02-14_alpha_client_feedback.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-02-18_alpha_timeline_slip.txt"
+dest = "emails/2026-02-18_alpha_timeline_slip.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-02-20_unrelated_team_lunch.txt"
+dest = "emails/2026-02-20_unrelated_team_lunch.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-02-22_unrelated_conference.txt"
+dest = "emails/2026-02-22_unrelated_conference.txt"
+
+[[fixtures]]
+src = "fixtures/emails/2026-02-25_alpha_frontend_progress.txt"
+dest = "emails/2026-02-25_alpha_frontend_progress.txt"

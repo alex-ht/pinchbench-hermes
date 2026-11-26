@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/alex-ht/pinchbench-hermes/internal/convert"
 	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
+	"github.com/alex-ht/pinchbench-hermes/internal/report"
 	"github.com/alex-ht/pinchbench-hermes/internal/result"
 	"github.com/alex-ht/pinchbench-hermes/internal/runner"
 	"github.com/alex-ht/pinchbench-hermes/internal/version"
@@ -32,6 +34,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return cmdConvert(args[1:], stdout, stderr)
 	case "merge":
 		return cmdMerge(args[1:], stdout, stderr)
+	case "report":
+		return cmdReport(args[1:], stdout, stderr)
 	case "version", "--version", "-version":
 		fmt.Fprintln(stdout, version.Version)
 		return 0
@@ -60,6 +64,12 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	taskList := fs.String("tasks", "", "comma-separated task ids")
 	resume := fs.Bool("resume", true, "skip scored and agent-failed trials already in trials.jsonl; re-run infra errors")
 	force := fs.Bool("force", false, "resume even when model, provider, agent version, or suite hash differ")
+	skipPreflight := fs.Bool("skip-preflight", false, "do not run the cheap provider check before the suite")
+	preflightTimeout := fs.Duration("preflight-timeout", 120*time.Second, "deadline for the preflight turn")
+	judgeModel := fs.String("judge-model", "", "LLM judge model (required for hybrid and llm_judge tasks)")
+	judgeProvider := fs.String("judge-provider", "", "judge provider: openrouter, azure, or openai")
+	judgeJobs := fs.Int("judge-j", 2, "parallel judge calls")
+	judgeTimeout := fs.Duration("judge-timeout", 300*time.Second, "HTTP deadline for one judge completion")
 	python := fs.String("python", "python3", "python used for graders")
 	keepTmp := fs.Bool("keep-tmp", false, "leave trial directories in the temp root")
 	idle := fs.Int("idle-exit", 30, "gateway.unmanaged_idle_exit_seconds written into the trial config")
@@ -97,20 +107,26 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	cfg := runner.Config{
-		AgentName:  *agentName,
-		Model:      *model,
-		Provider:   *provider,
-		SuiteDir:   *suiteDir,
-		OutDir:     out,
-		TmpDir:     *tmpDir,
-		Jobs:       *jobs,
-		Trials:     *trials,
-		ShardIndex: shardIndex,
-		ShardCount: shardCount,
-		HermesBin:  *hermesBin,
-		TaskIDs:    tasks,
-		Resume:     *resume,
-		Force:      *force,
+		AgentName:        *agentName,
+		Model:            *model,
+		Provider:         *provider,
+		SuiteDir:         *suiteDir,
+		OutDir:           out,
+		TmpDir:           *tmpDir,
+		Jobs:             *jobs,
+		Trials:           *trials,
+		ShardIndex:       shardIndex,
+		ShardCount:       shardCount,
+		HermesBin:        *hermesBin,
+		TaskIDs:          tasks,
+		Resume:           *resume,
+		Force:            *force,
+		SkipPreflight:    *skipPreflight,
+		JudgeModel:       *judgeModel,
+		JudgeProvider:    *judgeProvider,
+		JudgeJobs:        *judgeJobs,
+		JudgeTimeout:     *judgeTimeout,
+		PreflightTimeout: *preflightTimeout,
 		Limits: isolate.Limits{
 			AddressSpace: *rlimitAS,
 			CPUSeconds:   *rlimitCPU,
@@ -137,7 +153,8 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	if info.Summary.MeanScore != nil {
 		fmt.Fprintf(stdout, "mean_score %.4f\n", *info.Summary.MeanScore)
 	}
-	fmt.Fprintf(stdout, "wall_clock_seconds %.1f  total_cost_usd %.6f\n", info.WallClockSeconds, info.TotalCostUSD)
+	fmt.Fprintf(stdout, "wall_clock_seconds %.1f  total_cost_usd %.6f (%s)  preflight_cost_usd %.6f\n",
+		info.WallClockSeconds, info.TotalCostUSD, info.CostStatus, info.PreflightCostUSD)
 	fmt.Fprintf(stdout, "results %s\n", out)
 	if info.Summary.InfraError > 0 {
 		return 1
@@ -176,6 +193,25 @@ func cmdConvert(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func cmdReport(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "report requires a results directory")
+		return 2
+	}
+	text, err := report.Markdown(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprint(stdout, text)
+	return 0
+}
+
 func cmdMerge(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("merge", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -200,14 +236,17 @@ func cmdMerge(args []string, stdout, stderr io.Writer) int {
 const usageText = `pinchbench-hermes — benchmark Hermes Agent
 
 Usage:
-  pinch run --agent hermes --model <model> --suite <dir> [-j N] [--shard i/N]
-  pinch convert --from <upstream checkout> --out suite/automated
+  pinch run --agent hermes --model <model> --suite <dir> [-j N] [--judge-model <model>] [--judge-j N] [--judge-timeout 300s] [--preflight-timeout 120s]
+  pinch convert --from <upstream checkout> --out suite/full --only all
+  pinch report <results-dir>
   pinch merge --out <dir> <run-dir>...
   pinch version
 
-Results are written as run.json plus an append-only trials.jsonl.
-Trial status is scored, agent_failed, or infra_error. Infra errors are
-not scores and are re-run on the next pinch run --resume.
+Results are run.json plus append-only trials.jsonl.
+Status is scored, agent_failed, infra_error, or skipped. Infra errors are
+not scores and are re-run on the next pinch run --resume. Skipped tasks
+are recorded with a reason and are not scored as zero.
 
-The LLM judge client exists for a later milestone and is not called by run.
+The judge is an OpenAI-compatible client (OpenRouter or Azure). It never
+sends a temperature parameter.
 `
