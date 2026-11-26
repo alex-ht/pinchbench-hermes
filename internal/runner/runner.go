@@ -21,6 +21,7 @@ import (
 	"github.com/alex-ht/pinchbench-hermes/internal/grade"
 	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
 	"github.com/alex-ht/pinchbench-hermes/internal/judge"
+	"github.com/alex-ht/pinchbench-hermes/internal/mocknet"
 	"github.com/alex-ht/pinchbench-hermes/internal/result"
 	"github.com/alex-ht/pinchbench-hermes/internal/suite"
 	"github.com/alex-ht/pinchbench-hermes/internal/task"
@@ -55,6 +56,8 @@ type Config struct {
 	ExtraEnv         map[string]string
 	KeepTmp          bool
 	IdleExit         int
+	GWSBin           string
+	GHBin            string
 	Logf             func(string, ...any)
 }
 
@@ -96,6 +99,8 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	if err != nil {
 		return result.RunInfo{}, err
 	}
+	cfg.GWSBin, cfg.GHBin = resolveMockBins(cfg.GWSBin, cfg.GHBin)
+	tasks = markMissingMockBins(tasks, cfg)
 	if len(tasks) == 0 {
 		return result.RunInfo{}, fmt.Errorf("suite %s has no tasks", cfg.SuiteDir)
 	}
@@ -401,6 +406,18 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 			_ = os.RemoveAll(env.Root)
 		}
 	}()
+	var mock *mocknet.Server
+	if job.task.Mock != "" {
+		mock, err = mocknet.Start(mocknet.Options{
+			Dir: env.Root, TaskID: job.task.ID, GWSBin: cfg.GWSBin, GHBin: cfg.GHBin,
+		})
+		if err != nil {
+			rec.Reason = "mock"
+			rec.Error = err.Error()
+			return finish()
+		}
+		defer mock.Close()
+	}
 	if err := installFixtures(job.task, env.Workspace); err != nil {
 		rec.Reason = "fixtures"
 		rec.Error = err.Error()
@@ -413,6 +430,9 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 		return finish()
 	}
 	tr := &agent.Trial{ID: id, Task: job.task, Env: env, Started: started}
+	if mock != nil {
+		tr.ShellInit = mock.ShellInitPath()
+	}
 	if err := ad.Prepare(ctx, tr); err != nil {
 		rec.Reason = "agent_prepare"
 		rec.Error = err.Error()
@@ -558,6 +578,15 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 			"agent":          ad.Name(),
 			"model":          cfg.Model,
 			"private":        privatePaths(job.task),
+		}
+		if mock != nil {
+			statePath := filepath.Join(env.Root, "mock_state.json")
+			reqPath := filepath.Join(env.Root, "mock_requests.jsonl")
+			if err := mock.Dump(statePath, reqPath); err != nil && rec.Error == "" {
+				rec.Error = err.Error()
+			}
+			gctx["mock_state_path"] = statePath
+			gctx["mock_state"] = mock.State()
 		}
 		transcript := trace.GraderTranscript(collected.Events)
 		req := grade.Request{Transcript: transcript, WorkspacePath: env.Workspace, Ctx: gctx}
@@ -823,6 +852,57 @@ func fmtScore(p *float64) string {
 		return "-"
 	}
 	return fmt.Sprintf("%.3f", *p)
+}
+
+func resolveMockBins(gws, gh string) (string, string) {
+	return resolveOneBin(gws, "gws"), resolveOneBin(gh, "gh")
+}
+
+func resolveOneBin(explicit, name string) string {
+	if explicit != "" {
+		return explicit
+	}
+	p, err := exec.LookPath(name)
+	if err != nil {
+		return ""
+	}
+	return p
+}
+
+func markMissingMockBins(tasks []task.Task, cfg Config) []task.Task {
+	for i := range tasks {
+		if tasks[i].Skip {
+			continue
+		}
+		switch tasks[i].Mock {
+		case "gws":
+			if !binExists(cfg.GWSBin) {
+				tasks[i].Skip = true
+				tasks[i].SkipReason = missingBinReason("gws", cfg.GWSBin)
+			}
+		case "gh":
+			if !binExists(cfg.GHBin) {
+				tasks[i].Skip = true
+				tasks[i].SkipReason = missingBinReason("gh", cfg.GHBin)
+			}
+		}
+	}
+	return tasks
+}
+
+func binExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+func missingBinReason(name, path string) string {
+	if path == "" {
+		return name + " binary not found on PATH; pass --" + name + "-bin or see README for the pinned release"
+	}
+	return name + " binary not found at " + path
 }
 
 // ParseShard parses "i/N".

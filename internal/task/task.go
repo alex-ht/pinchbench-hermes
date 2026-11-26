@@ -34,19 +34,21 @@ type PrivateFile struct {
 
 // Task is one directory of task.toml, grader.py, rubric.md, and fixtures.
 type Task struct {
-	ID             string
-	Name           string
-	Category       string
-	GradingType    string
-	Timeout        time.Duration
-	GraderTimeout  time.Duration
-	MaxTurns       int
-	Toolsets       []string
-	Capabilities   map[string]bool
-	WeightAuto     float64
-	WeightJudge    float64
-	Skip           bool
-	SkipReason     string
+	ID            string
+	Name          string
+	Category      string
+	GradingType   string
+	Timeout       time.Duration
+	GraderTimeout time.Duration
+	MaxTurns      int
+	Toolsets      []string
+	Capabilities  map[string]bool
+	WeightAuto    float64
+	WeightJudge   float64
+	Skip          bool
+	SkipReason    string
+	// Mock is "gws" or "gh" when the trial needs the per-trial mock proxy.
+	Mock           string
 	Turns          []Turn
 	Fixtures       []Fixture
 	Private        []PrivateFile
@@ -109,6 +111,7 @@ func Load(dir string) (Task, error) {
 		return Task{}, err
 	}
 	skipReason, _ := tomlutil.String(m, "skip_reason")
+	mockKind, _ := tomlutil.String(m, "mock")
 	var weightAuto, weightJudge float64
 	if wt, err := tomlutil.Table(m, "weights"); err != nil {
 		return Task{}, err
@@ -211,6 +214,7 @@ func Load(dir string) (Task, error) {
 		WeightJudge:    weightJudge,
 		Skip:           skip,
 		SkipReason:     skipReason,
+		Mock:           mockKind,
 		Turns:          turns,
 		Fixtures:       fixtures,
 		Private:        private,

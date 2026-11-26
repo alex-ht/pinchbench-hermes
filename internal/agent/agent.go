@@ -80,6 +80,8 @@ type Trial struct {
 	SessionID string
 	Sessions  []string
 	Started   time.Time
+	// ShellInit is a script Hermes sources for tool shells on mock trials.
+	ShellInit string
 }
 
 // Adapter drives one agent implementation.

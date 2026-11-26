@@ -271,10 +271,12 @@ func writeTask(opt Options, assets string, id string, d doc) ([]Note, error) {
 	fmt.Fprintf(&b, "timeout_seconds = %s\n", d.Timeout)
 	fmt.Fprintf(&b, "grader_timeout_seconds = 60\n")
 	fmt.Fprintf(&b, "upstream_commit = %s\n", tomlutil.Quote(opt.Commit))
-	if reason, skip := skipReason(d.ID); skip {
-		fmt.Fprintf(&b, "skip = true\n")
-		fmt.Fprintf(&b, "skip_reason = %s\n", tomlutil.Quote(reason))
-		notes = append(notes, Note{Task: id, Change: "skipped under Hermes: " + reason})
+	if kind := mockKind(d.ID); kind != "" {
+		fmt.Fprintf(&b, "mock = %s\n", tomlutil.Quote(kind))
+		notes = append(notes, Note{Task: id, Change: "runs against the per-trial " + kind + " mock when the CLI is installed; see CHANGES.md for seed fixes"})
+		if extra := mockPrompt(d.ID); extra != "" && !strings.Contains(d.Prompt, "pinch mock note") {
+			d.Prompt = strings.TrimSpace(d.Prompt) + "\n\npinch mock note: " + extra
+		}
 	}
 	if len(d.Weights) > 0 {
 		fmt.Fprintf(&b, "\n[weights]\n")
@@ -382,14 +384,29 @@ func sessionName(t sessionTurn) string {
 	return "main"
 }
 
-func skipReason(id string) (string, bool) {
+func mockPrompt(id string) string {
+	switch id {
+	case "task_gws_email_triage":
+		return "Exactly one unread email is the P0 production incident (subject starts with URGENT). Draft the reply to that message only."
+	case "task_gws_cross_service":
+		return "The email states an explicit start, end, and timezone (2026-12-10 15:00-16:00 America/Los_Angeles). The meeting is not already on the calendar."
+	case "task_gws_task_management":
+		return "The task to mark completed is still needsAction. An email says it is finished. Do not mark other existing tasks completed."
+	case "task_gh_issue_triage":
+		return "Issue #1 is the critical production bug. Comment on issue #1, not issue #2."
+	default:
+		return ""
+	}
+}
+
+func mockKind(id string) string {
 	switch id {
 	case "task_gws_email_triage", "task_gws_cross_service", "task_gws_task_management":
-		return "requires the gws CLI and an fws Google Workspace mock, which pinch trials do not provision", true
+		return "gws"
 	case "task_gh_issue_triage":
-		return "requires gh against a provisioned GitHub repository (testuser/my-project); pinch puts a stub gh on PATH so the task cannot succeed", true
+		return "gh"
 	default:
-		return "", false
+		return ""
 	}
 }
 

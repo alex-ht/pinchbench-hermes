@@ -12,7 +12,7 @@ import (
 
 func TestConfigDisablesUpdateTitleCurator(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeConfig(dir, 30, 12); err != nil {
+	if err := writeConfig(dir, 30, 12, ""); err != nil {
 		t.Fatal(err)
 	}
 	body, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
@@ -31,6 +31,24 @@ func TestConfigDisablesUpdateTitleCurator(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "shell_init_files") {
+		t.Fatalf("shell init leaked into a normal trial:\n%s", text)
+	}
+}
+
+func TestShellInitOnlyForMockTrials(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "pinch_shell_init.sh")
+	if err := writeConfig(dir, 30, 0, script); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "shell_init_files:") || !strings.Contains(string(body), script) {
+		t.Fatalf("config:\n%s", body)
 	}
 }
 

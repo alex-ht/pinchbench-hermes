@@ -45,16 +45,9 @@ These are not task-file edits, but they change what a trial means:
 
 ## Full suite (M2)
 
-`suite/full` contains all 147 upstream tasks: 25 automated, 101 hybrid, 21 `llm_judge`. Nothing was dropped. Four tasks are marked `skip = true` and recorded as `skipped` (not a score of 0):
+`suite/full` contains all 147 upstream tasks: 25 automated, 101 hybrid, 21 `llm_judge`. Nothing was dropped. The four Workspace and GitHub tasks run against the per-trial mock when `gws` or `gh` is installed. If the binary is missing, only those tasks are recorded as `skipped`.
 
-| Task | Reason |
-| --- | --- |
-| `task_gws_email_triage` | Needs the `gws` CLI and an fws Google Workspace mock. Pinch trials do not provision that. |
-| `task_gws_cross_service` | Same. |
-| `task_gws_task_management` | Same. |
-| `task_gh_issue_triage` | Needs `gh` against a provisioned `testuser/my-project` repository. Pinch puts a stub `gh` on `PATH`, so the task cannot succeed. |
-
-Capabilities are declared and not enforced: `network` (research and URL tasks), `browser` (Playwright and browser automation), `image_generation` (`task_image_gen`), `vision` (`task_image_identification`), plus `gws`, `github`, and `credentials` on the skipped tasks.
+Capabilities are declared and not enforced: `network` (research and URL tasks), `browser` (Playwright and browser automation), `image_generation` (`task_image_gen`), `vision` (`task_image_identification`), plus `gws`, `github`, and `credentials` on the mocked tasks.
 
 Grader adaptations beyond the automated suite:
 
@@ -83,3 +76,20 @@ The judge sees a canonical trace with tool results capped at 12 000 characters, 
 - The judge is told to score 0 on criteria that require a file when that file is missing from the workspace, instead of crediting a chat-only answer.
 - `pinch merge` sums `total_cost_usd`, `preflight_cost_usd`, and `wall_clock_seconds`, keeps the per-invocation segments, and copies `suite_name`. Mixed cost statuses become `partial`.
 - `task_polymarket_briefing` category is `research`, matching the other research tasks. The converter lowercases categories.
+
+## Per-trial Workspace and GitHub mocks
+
+`task_gws_email_triage`, `task_gws_cross_service`, `task_gws_task_management`, and `task_gh_issue_triage` are no longer `skip = true`. Each trial that sets `mock = "gws"` or `mock = "gh"` starts its own MITM proxy on `127.0.0.1:0` with a fresh CA. `www.googleapis.com` is routed by path. Discovery documents for Gmail, Drive, Calendar, and Tasks are pinned in the repo, copied into `$GOOGLE_WORKSPACE_CLI_CONFIG_DIR/cache` with a fresh mtime, and also served by the mock.
+
+Hermes's own `PATH` still starts with the stub `gh` so `gh auth token` during startup cannot reach the real API or dbus. Tool shells on mock trials source `pinch_shell_init.sh` via `terminal.shell_init_files`, which puts `wbin/` first. The wrappers set the proxy, CA bundle, and fake tokens. Hermes's LLM traffic is not proxied.
+
+If `gws` or `gh` is not on `PATH` and `--gws-bin` / `--gh-bin` is unset or missing, only the tasks that need that binary are `skipped`. `scripts/fetch-mock-clis.sh` downloads gws 0.22.5 (musl) and gh 2.103.0.
+
+Seed changes relative to the upstream fws notes:
+
+- Email triage: the only P0 is `msg-urgent` from security@company.com, subject `URGENT: production database credentials exposed`. The planning and CI messages stay unread and are not the draft target.
+- Cross-service: the calendar does not already contain a Q3 Planning Meeting. The email asks for 2026-12-10 15:00-16:00 America/Los_Angeles. `file001` is still "Q3 Planning Agenda" and starts without a permission for bob@company.com.
+- Task management: "Update documentation" starts as `needsAction`. An email says that work is finished. "Order team lunch" stays `needsAction`. A separate email asks for a new task, "Schedule security training".
+- GitHub: issue #1 is the production auth bypass, issue #2 is a README typo, pull request #3 is open. The grader looks for a comment on issue #1.
+
+The automated graders read `ctx.mock_state` (also written as `mock_state.json` and `mock_requests.jsonl` in the trial artifacts) and the required output files. They no longer score transcript substrings.

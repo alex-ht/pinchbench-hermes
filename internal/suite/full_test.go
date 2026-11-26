@@ -41,8 +41,18 @@ func TestFullSuiteCounts(t *testing.T) {
 				t.Fatalf("%s skip without reason", task.ID)
 			}
 		}
+		switch task.ID {
+		case "task_gws_email_triage", "task_gws_cross_service", "task_gws_task_management":
+			if task.Skip || task.Mock != "gws" {
+				t.Fatalf("%s mock %q skip %v", task.ID, task.Mock, task.Skip)
+			}
+		case "task_gh_issue_triage":
+			if task.Skip || task.Mock != "gh" {
+				t.Fatalf("%s mock %q skip %v", task.ID, task.Mock, task.Skip)
+			}
+		}
 	}
-	if auto != 25 || hybrid != 101 || llm != 21 || skipped != 4 {
+	if auto != 25 || hybrid != 101 || llm != 21 || skipped != 0 {
 		t.Fatalf("auto %d hybrid %d llm %d skip %d", auto, hybrid, llm, skipped)
 	}
 }

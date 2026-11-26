@@ -687,6 +687,46 @@ func TestQueuedTrialsDoNotConsumeTimeout(t *testing.T) {
 	}
 }
 
+func TestMissingMockBinarySkipsOnlyThatTask(t *testing.T) {
+	root := t.TempDir()
+	suiteDir := filepath.Join(root, "suite")
+	writeMiniSuite(t, suiteDir)
+	writeTask(t, suiteDir, "task_needs_gws", "Say hello", sanityGrader)
+	path := filepath.Join(suiteDir, "task_needs_gws", "task.toml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(string(raw), "[[turns]]", "mock = \"gws\"\n\n[[turns]]", 1)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(root, "out")
+	info, err := Run(context.Background(), Config{
+		Model: "google/gemma-4-26b-a4b-it", Provider: "openrouter", SuiteDir: suiteDir,
+		OutDir: out, TmpDir: filepath.Join(root, "tmp"), Jobs: 2, Trials: 1,
+		ShardCount: 1, HermesBin: fakeBin(t), Python: "python3", SkipPreflight: true,
+		GWSBin: "/no/such/gws",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Summary.Scored != 1 || info.Summary.Skipped != 1 {
+		t.Fatalf("%+v", info.Summary)
+	}
+	trials, err := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range trials {
+		if tr.TaskID == "task_needs_gws" {
+			if tr.Status != "skipped" || !strings.Contains(tr.Reason, "gws binary not found") {
+				t.Fatalf("%+v", tr)
+			}
+		}
+	}
+}
+
 func TestPreflightTimeoutRecordsTask(t *testing.T) {
 	root := t.TempDir()
 	suiteDir := filepath.Join(root, "suite")
