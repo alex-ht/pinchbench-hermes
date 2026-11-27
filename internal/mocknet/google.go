@@ -17,6 +17,8 @@ func (s *Server) serveGmail(w http.ResponseWriter, r *http.Request) {
 		s.gmailGet(w, r, id)
 	case r.Method == http.MethodPost && strings.HasSuffix(p, "/drafts"):
 		s.gmailDraftCreate(w, r)
+	case r.Method == http.MethodGet && strings.Contains(p, "/drafts/"):
+		s.gmailDraftGet(w, lastSegment(p))
 	case r.Method == http.MethodGet && strings.HasSuffix(p, "/drafts"):
 		s.gmailDraftList(w)
 	default:
@@ -164,6 +166,30 @@ func (s *Server) gmailDraftCreate(w http.ResponseWriter, r *http.Request) {
 		"id":      draft.ID,
 		"message": map[string]any{"id": draft.ID, "threadId": draft.ThreadID, "labelIds": []string{"DRAFT"}},
 	})
+}
+
+func (s *Server) gmailDraftGet(w http.ResponseWriter, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.state.gmail.Drafts {
+		if d.ID != id {
+			continue
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id": d.ID,
+			"message": map[string]any{
+				"id": d.ID, "threadId": d.ThreadID, "labelIds": []string{"DRAFT"},
+				"snippet": d.Subject,
+				"payload": map[string]any{
+					"mimeType": "text/plain",
+					"headers":  []map[string]string{{"name": "Subject", "value": d.Subject}},
+					"body":     map[string]any{"size": len(d.Body), "data": b64url(d.Body)},
+				},
+			},
+		})
+		return
+	}
+	writeErr(w, http.StatusNotFound, "draft "+id+" not found")
 }
 
 func (s *Server) gmailDraftList(w http.ResponseWriter) {

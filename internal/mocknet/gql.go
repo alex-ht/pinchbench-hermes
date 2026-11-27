@@ -8,17 +8,25 @@ import (
 
 func (s *Server) serveGraphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Query     string         `json:"query"`
-		Variables map[string]any `json:"variables"`
+		Query         string         `json:"query"`
+		OperationName string         `json:"operationName"`
+		Variables     map[string]any `json:"variables"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errors": []any{map[string]any{"message": err.Error()}}})
 		return
 	}
+	if note, ok := r.Context().Value(gqlNoteKey{}).(*gqlNote); ok {
+		note.OperationName = body.OperationName
+		note.Variables = body.Variables
+	}
 	doc, err := parseGQL(body.Query)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errors": []any{map[string]any{"message": err.Error()}}})
 		return
+	}
+	if note, ok := r.Context().Value(gqlNoteKey{}).(*gqlNote); ok && note.OperationName == "" {
+		note.OperationName = doc.opName
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -28,6 +36,15 @@ func (s *Server) serveGraphQL(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) execGQL(doc gqlDoc, vars map[string]any) map[string]any {
 	root := map[string]any{
+		"$viewer": func(map[string]any) any {
+			return map[string]any{
+				"__typename": "User",
+				"login":      "testuser",
+				"id":         "U_testuser",
+				"name":       "Test User",
+				"databaseId": 1,
+			}
+		},
 		"$repository": func(args map[string]any) any {
 			owner := asString(subst(args["owner"], vars))
 			name := asString(subst(args["name"], vars))

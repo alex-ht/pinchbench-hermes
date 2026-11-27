@@ -31,13 +31,13 @@ func (s *Server) handleConn(conn net.Conn) {
 		return
 	}
 	if req.Method != http.MethodConnect {
-		s.logReq(req.Host, req.Method, req.URL.RequestURI(), 400, "not-connect")
+		s.logReq(req.Host, req.Method, req.URL.RequestURI(), 400, "not-connect", nil)
 		_, _ = io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
 	host := hostOnly(req.Host)
 	if !allowedHost(host) {
-		s.logReq(host, "CONNECT", req.Host, 403, "blocked")
+		s.logReq(host, "CONNECT", req.Host, 403, "blocked", nil)
 		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
 		return
 	}

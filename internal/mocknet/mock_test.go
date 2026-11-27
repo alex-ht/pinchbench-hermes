@@ -337,6 +337,150 @@ func TestCapturedGraphQL(t *testing.T) {
 	}
 }
 
+func TestGitHubRootUserAndDraftGet(t *testing.T) {
+	s := startTask(t, "task_gh_issue_triage")
+	defer s.Close()
+	c := s.Client()
+	res, err := c.Get("https://api.github.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 200 {
+		t.Fatalf("root %d", res.StatusCode)
+	}
+	if got := res.Header.Get("X-OAuth-Scopes"); got != "repo, read:org" {
+		t.Fatalf("scopes %q", got)
+	}
+	var root map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&root); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if root["current_user_url"] != "https://api.github.com/user" {
+		t.Fatalf("root %+v", root)
+	}
+	res, err = c.Get("https://api.github.com/user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 || res.Header.Get("X-OAuth-Scopes") != "repo, read:org" {
+		t.Fatalf("user %d scopes %q", res.StatusCode, res.Header.Get("X-OAuth-Scopes"))
+	}
+	var user map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&user); err != nil {
+		t.Fatal(err)
+	}
+	if user["login"] != "testuser" || user["type"] != "User" {
+		t.Fatalf("user %+v", user)
+	}
+
+	mail := startTask(t, "task_gws_email_triage")
+	defer mail.Close()
+	created, err := mail.Client().Post("https://gmail.googleapis.com/gmail/v1/users/me/drafts", "application/json",
+		strings.NewReader(`{"message":{"threadId":"thread-urgent","subject":"Re: URGENT","raw":"aGVsbG8"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var draft map[string]any
+	if err := json.NewDecoder(created.Body).Decode(&draft); err != nil {
+		t.Fatal(err)
+	}
+	created.Body.Close()
+	id, _ := draft["id"].(string)
+	got, err := mail.Client().Get("https://gmail.googleapis.com/gmail/v1/users/me/drafts/" + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Body.Close()
+	if got.StatusCode != 200 {
+		t.Fatalf("draft get %d", got.StatusCode)
+	}
+	var back map[string]any
+	if err := json.NewDecoder(got.Body).Decode(&back); err != nil {
+		t.Fatal(err)
+	}
+	msg, _ := back["message"].(map[string]any)
+	if back["id"] != id || msg["threadId"] != "thread-urgent" {
+		t.Fatalf("draft %+v", back)
+	}
+
+	gqlBody := `{"operationName":"IssueList","query":"query IssueList { repository(owner: \"testuser\", name: \"my-project\") { hasIssuesEnabled } }","variables":{"owner":"testuser","repo":"my-project"}}`
+	res, err = s.Client().Post("https://api.github.com/graphql", "application/json", strings.NewReader(gqlBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	path := filepath.Join(t.TempDir(), "reqs.jsonl")
+	if err := s.Dump(filepath.Join(t.TempDir(), "state.json"), path); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saw bool
+	for _, line := range strings.Split(strings.TrimSpace(string(lines)), "\n") {
+		var rec requestLog
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		if rec.Path != "/graphql" {
+			continue
+		}
+		if rec.OperationName != "IssueList" {
+			t.Fatalf("operation %q", rec.OperationName)
+		}
+		if rec.Variables["owner"] != "testuser" || rec.Variables["repo"] != "my-project" {
+			t.Fatalf("variables %+v", rec.Variables)
+		}
+		saw = true
+	}
+	if !saw {
+		t.Fatalf("graphql log missing:\n%s", lines)
+	}
+}
+
+func TestRealGHAuthStatus(t *testing.T) {
+	bin, err := exec.LookPath("gh")
+	if err != nil {
+		t.Skip("gh not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ver, err := exec.CommandContext(ctx, bin, "version").Output()
+	if err != nil || !bytes.Contains(ver, []byte("2.103.0")) {
+		t.Skipf("need gh 2.103.0, have %q (%v)", ver, err)
+	}
+	dir := t.TempDir()
+	s, err := Start(Options{Dir: dir, TaskID: "task_gh_issue_triage", GHBin: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	wrap := filepath.Join(dir, "wbin", "gh")
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, wrap, args...)
+		b, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", strings.Join(args, " "), err, b)
+		}
+		return string(b)
+	}
+	status := run("auth", "status")
+	reqLog := filepath.Join(dir, "mock_requests.jsonl")
+	_ = s.Dump(filepath.Join(dir, "mock_state.json"), reqLog)
+	logged, _ := os.ReadFile(reqLog)
+	if !strings.Contains(status, "testuser") || !strings.Contains(strings.ToLower(status), "logged in") {
+		t.Fatalf("auth status:\n%s\nrequests:\n%s", status, logged)
+	}
+	user := run("api", "user")
+	if !strings.Contains(user, `"login":"testuser"`) && !strings.Contains(user, `"login": "testuser"`) {
+		t.Fatalf("api user:\n%s", user)
+	}
+}
+
 func TestRealGWS(t *testing.T) {
 	bin, err := exec.LookPath("gws")
 	if err != nil {

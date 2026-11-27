@@ -3,6 +3,7 @@
 package mocknet
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -38,12 +39,21 @@ type Server struct {
 }
 
 type requestLog struct {
-	Time   string `json:"time"`
-	Host   string `json:"host"`
-	Method string `json:"method"`
-	Path   string `json:"path"`
-	Status int    `json:"status"`
-	Note   string `json:"note,omitempty"`
+	Time          string         `json:"time"`
+	Host          string         `json:"host"`
+	Method        string         `json:"method"`
+	Path          string         `json:"path"`
+	Status        int            `json:"status"`
+	Note          string         `json:"note,omitempty"`
+	OperationName string         `json:"operationName,omitempty"`
+	Variables     map[string]any `json:"variables,omitempty"`
+}
+
+type gqlNoteKey struct{}
+
+type gqlNote struct {
+	OperationName string
+	Variables     map[string]any
 }
 
 // Start listens on 127.0.0.1:0, writes the CA bundle, discovery cache, and
@@ -138,21 +148,28 @@ func (s *Server) State() map[string]any {
 	return s.state.snapshot()
 }
 
-func (s *Server) logReq(host, method, path string, status int, note string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.requests = append(s.requests, requestLog{
+func (s *Server) logReq(host, method, path string, status int, note string, gql *gqlNote) {
+	rec := requestLog{
 		Time: time.Now().UTC().Format(time.RFC3339Nano), Host: host,
 		Method: method, Path: path, Status: status, Note: note,
-	})
+	}
+	if gql != nil && (gql.OperationName != "" || gql.Variables != nil) {
+		rec.OperationName = gql.OperationName
+		rec.Variables = gql.Variables
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = append(s.requests, rec)
 }
 
 func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	host := hostOnly(r.Host)
 	status := http.StatusOK
 	note := ""
+	gql := &gqlNote{}
+	r = r.WithContext(context.WithValue(r.Context(), gqlNoteKey{}, gql))
 	defer func() {
-		s.logReq(host, r.Method, r.URL.RequestURI(), status, note)
+		s.logReq(host, r.Method, r.URL.RequestURI(), status, note, gql)
 	}()
 	sw := &statusWriter{ResponseWriter: w, code: 200}
 	switch host {

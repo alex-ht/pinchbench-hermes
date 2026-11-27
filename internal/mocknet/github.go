@@ -12,6 +12,24 @@ func (s *Server) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := strings.Trim(r.URL.Path, "/")
+	if r.Method == http.MethodGet && p == "" {
+		w.Header().Set("X-OAuth-Scopes", "repo, read:org")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"current_user_url": "https://api.github.com/user",
+			"repository_url":   "https://api.github.com/repos/{owner}/{repo}",
+		})
+		return
+	}
+	if r.Method == http.MethodGet && p == "user" {
+		w.Header().Set("X-OAuth-Scopes", "repo, read:org")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"login": "testuser", "id": 1, "node_id": "U_testuser",
+			"name": "Test User", "type": "User", "site_admin": false,
+			"url":      "https://api.github.com/user",
+			"html_url": "https://github.com/testuser",
+		})
+		return
+	}
 	parts := strings.Split(p, "/")
 	// repos/{owner}/{repo}/...
 	if len(parts) >= 3 && parts[0] == "repos" {

@@ -93,3 +93,5 @@ Seed changes relative to the upstream fws notes:
 - GitHub: issue #1 is the production auth bypass, issue #2 is a README typo, pull request #3 is open. The grader looks for a comment on issue #1.
 
 The automated graders read `ctx.mock_state` (also written as `mock_state.json` and `mock_requests.jsonl` in the trial artifacts) and the required output files. They no longer score transcript substrings.
+
+`GET https://api.github.com/` returns 200 with `X-OAuth-Scopes: repo, read:org`, and `GET /user` returns the `testuser` account, so `gh auth status` and `gh api user` succeed. The GraphQL `viewer` field used by `gh auth status` returns that same login. `GET /gmail/v1/users/{userId}/drafts/{id}` returns a draft created earlier. GraphQL lines in `mock_requests.jsonl` include `operationName` and `variables`.
