@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,6 +24,10 @@ type Options struct {
 	TaskID string
 	GWSBin string
 	GHBin  string
+	// BypassHosts are extra NO_PROXY names (the local policy server) so a
+	// trial that also talks to vLLM on a non-loopback host is not intercepted.
+	// localhost, 127.0.0.1, and ::1 are always included.
+	BypassHosts []string
 }
 
 // Server is one trial's proxy and store.
@@ -243,14 +249,21 @@ func (s *Server) writeWrappers(opt Options) error {
 		return err
 	}
 	proxy := s.proxyURL
+	// ALL_PROXY would force every host, including 127.0.0.1, through this
+	// MITM proxy. NO_PROXY keeps the local OpenAI-compatible server (vLLM)
+	// on a direct connection. gmail/github are not in the list, so gws and
+	// gh still use the proxy.
+	bypass := BypassValue(opt.BypassHosts)
 	common := fmt.Sprintf(`export HTTPS_PROXY=%q
 export https_proxy="$HTTPS_PROXY"
 export HTTP_PROXY="$HTTPS_PROXY"
 export http_proxy="$HTTPS_PROXY"
-unset ALL_PROXY NO_PROXY all_proxy no_proxy
+unset ALL_PROXY all_proxy
+export NO_PROXY=%q
+export no_proxy="$NO_PROXY"
 export SSL_CERT_FILE=%q
 export DBUS_SESSION_BUS_ADDRESS=disabled:
-`, proxy, s.bundle)
+`, proxy, bypass, s.bundle)
 	if opt.GWSBin != "" {
 		body := "#!/bin/sh\n" + common + fmt.Sprintf(`export GOOGLE_WORKSPACE_CLI_TOKEN=fake
 export GOOGLE_WORKSPACE_CLI_CONFIG_DIR=%q
@@ -284,8 +297,62 @@ exec %q "$@"
 		}
 	}
 	// $PATH must expand in the tool shell, so it stays outside the quotes.
-	init := "export PATH=\"" + wbin + ":$PATH\"\n"
+	// NO_PROXY is set for every tool command, not only gws/gh, so a shell
+	// that later exports HTTP_PROXY still leaves loopback alone.
+	init := "export PATH=\"" + wbin + ":$PATH\"\n" +
+		"# Local policy servers (vLLM on 127.0.0.1/localhost) must not enter the mock MITM proxy.\n" +
+		"export NO_PROXY=" + strconv.Quote(bypass) + "\n" +
+		"export no_proxy=\"$NO_PROXY\"\n" +
+		"unset ALL_PROXY all_proxy\n"
 	return os.WriteFile(filepath.Join(opt.Dir, "pinch_shell_init.sh"), []byte(init), 0o644)
+}
+
+// BypassValue is the NO_PROXY list for a trial: loopback plus any extra
+// policy-server hosts. Mocked Google and GitHub hosts are never added.
+func BypassValue(extra []string) string {
+	hosts := []string{"localhost", "127.0.0.1", "::1"}
+	seen := map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}
+	for _, h := range extra {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		key := strings.ToLower(strings.Trim(h, "[]"))
+		if seen[key] || mockedHost(key) {
+			continue
+		}
+		seen[key] = true
+		hosts = append(hosts, h)
+	}
+	return strings.Join(hosts, ",")
+}
+
+// HostsFromBaseURL returns the hostname of an OpenAI-compatible base URL.
+// A missing or unparseable URL contributes nothing.
+func HostsFromBaseURL(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil
+	}
+	h := u.Hostname()
+	if h == "" {
+		return nil
+	}
+	return []string{h}
+}
+
+func mockedHost(host string) bool {
+	switch host {
+	case "gmail.googleapis.com", "tasks.googleapis.com", "www.googleapis.com",
+		"api.github.com", "github.com":
+		return true
+	default:
+		return false
+	}
 }
 
 // Client is an HTTP client that trusts this trial's CA and uses its proxy.

@@ -75,6 +75,10 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	python := fs.String("python", "python3", "python used for graders")
 	keepTmp := fs.Bool("keep-tmp", false, "leave trial directories in the temp root")
 	idle := fs.Int("idle-exit", 30, "gateway.unmanaged_idle_exit_seconds written into the trial config")
+	baseURL := fs.String("base-url", "", "OpenAI-compatible base URL for --provider custom (env PINCH_BASE_URL, then OPENAI_BASE_URL)")
+	apiKey := fs.String("api-key", "", "API key for --provider custom; forwarded via the environment, never written to config or logs")
+	apiKeyEnv := fs.String("api-key-env", "", "environment variable holding the custom provider API key (default PINCH_API_KEY or OPENAI_API_KEY when set)")
+	overlayPath := fs.String("config-overlay", "", "YAML or JSON file deep-merged into each trial config.yaml")
 	rlimitAS := fs.Uint64("rlimit-as", 8<<30, "RLIMIT_AS in bytes (0 disables)")
 	rlimitNoFile := fs.Uint64("rlimit-nofile", 4096, "RLIMIT_NOFILE (0 disables)")
 	rlimitNProc := fs.Uint64("rlimit-nproc", 0, "RLIMIT_NPROC (0 leaves the limit unset; a low cap counts every thread of this uid)")
@@ -137,9 +141,13 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 			NoFile:       *rlimitNoFile,
 			NProc:        *rlimitNProc,
 		},
-		Python:   *python,
-		KeepTmp:  *keepTmp,
-		IdleExit: *idle,
+		Python:        *python,
+		KeepTmp:       *keepTmp,
+		IdleExit:      *idle,
+		BaseURL:       *baseURL,
+		APIKey:        *apiKey,
+		APIKeyEnv:     *apiKeyEnv,
+		ConfigOverlay: *overlayPath,
 		Logf: func(format string, args ...any) {
 			fmt.Fprintf(stderr, format+"\n", args...)
 		},
@@ -148,6 +156,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	info, err := runner.Run(ctx, cfg)
 	if err != nil {
+		// Run redacts the API key. Do not print cfg.APIKey on this path.
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -241,6 +250,7 @@ const usageText = `pinchbench-hermes — benchmark Hermes Agent
 
 Usage:
   pinch run --agent hermes --model <model> --suite <dir> [-j N] [--judge-model <model>] [--judge-j N] [--judge-timeout 300s] [--preflight-timeout 120s]
+  pinch run --provider custom --base-url http://127.0.0.1:8000/v1 --api-key-env OPENAI_API_KEY --config-overlay overlay.yaml --model <model> --suite <dir> --tasks <id> -j 1
   pinch convert --from <upstream checkout> --out suite/full --only all
   pinch report <results-dir>
   pinch merge --out <dir> <run-dir>...
@@ -253,4 +263,10 @@ are recorded with a reason and are not scored as zero.
 
 The judge is an OpenAI-compatible client (OpenRouter or Azure). It never
 sends a temperature parameter.
+
+--provider custom (or custom:<name>) talks to an OpenAI-compatible server.
+Pass --base-url, or set PINCH_BASE_URL / OPENAI_BASE_URL. Pass --api-key-env
+(or PINCH_API_KEY / OPENAI_API_KEY) so the key stays in the environment and
+out of config.yaml, logs, and trials.jsonl. --config-overlay deep-merges a
+YAML or JSON file into each trial config.yaml.
 `

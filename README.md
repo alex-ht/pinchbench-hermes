@@ -93,9 +93,57 @@ Useful flags:
 | `--resume` | Default true. Skips `scored`, `agent_failed`, and `skipped`. Re-runs `infra_error`. Refuses when model, provider, agent version, or suite hash differ from `run.json`. |
 | `--force` | Resume even when those fields differ. `started_at` is still the original run. |
 | `--rlimit-as`, `--rlimit-nofile`, `--rlimit-nproc`, `--rlimit-cpu` | Passed to the trial process before exec so the gateway inherits them. `0` leaves a limit unset. `--rlimit-nproc` defaults to 0: a finite cap counts every thread of the unix user, and a busy host then fails with `can't start new thread`. |
-| `--idle-exit` | `gateway.unmanaged_idle_exit_seconds` in the generated config. Default 30. |
+| `--idle-exit` | `gateway.unmanaged_idle_exit_seconds` in the generated config. Default 30. An overlay value replaces it. |
+| `--provider` | `openrouter` (default), `custom`, or `custom:<name>` for an OpenAI-compatible server. |
+| `--base-url` | Base URL for `--provider custom` (for example `http://127.0.0.1:8000/v1`). Fallback: `PINCH_BASE_URL`, then `OPENAI_BASE_URL`. |
+| `--api-key-env` | Environment variable that holds the custom provider key. Fallback: `PINCH_API_KEY`, then `OPENAI_API_KEY`, when that variable is set. |
+| `--api-key` | Custom provider key. Prefer `--api-key-env` so the secret is not on the process command line. The value is injected as `PINCH_API_KEY` (or the name from `--api-key-env`) and is never written to `config.yaml`, logs, `trials.jsonl`, or `REPORT.md`. |
+| `--config-overlay` | YAML or JSON file deep-merged into each trial `config.yaml`. |
 
 The process exits 0 when every trial is `scored` or `agent_failed`, and 1 when any trial is `infra_error` or the preflight aborts the run.
+
+### Local / custom OpenAI-compatible server
+
+`--provider custom` (or `custom:<name>`) points Hermes at a local server such as vLLM. Hermes v0.23.4 reads the `providers:` map and converts it with `providers_dict_to_custom_providers`. `--provider custom` writes `providers.custom`; `--provider custom:vllm` writes `providers.vllm` and passes `custom:vllm` through to `hermes chat --provider`. Preflight does not look for `OPENROUTER_API_KEY` on these providers. A keyless server is allowed: omit the key flags and leave `PINCH_API_KEY` / `OPENAI_API_KEY` unset.
+
+The key is forwarded only as an environment variable named in `providers.<name>.api_key_env`. The raw secret is not written into `config.yaml`. Hermes scrubs that variable out of tool shells because the name is declared in the trial config. `--api-key` is accepted, but the value then appears in the `pinch` process arguments; `--api-key-env` avoids that. A non-empty key shorter than 8 characters is rejected so redaction cannot clip ordinary words; leave the key unset for a keyless server.
+
+```bash
+export OPENAI_API_KEY=local-dev-key   # optional for a keyless server
+./pinch run \
+  --agent hermes \
+  --provider custom \
+  --base-url http://127.0.0.1:8000/v1 \
+  --api-key-env OPENAI_API_KEY \
+  --model your-model \
+  --suite suite/full \
+  --tasks task_gws_email_triage \
+  -j 1 \
+  --config-overlay overlay.yaml \
+  --out pinch-results/gym-one
+```
+
+`overlay.yaml` is deep-merged into the generated trial config. Maps merge key by key. Scalars and lists in the overlay replace the generated value. `pinch` then merges `--base-url` into `providers.custom` (or `providers.<name>`), so a CLI base URL does not wipe `extra_body`. Keys the runner needs and the overlay does not set stay in place, including `terminal.shell_init_files` on mock trials and `agent.run_budget_seconds`.
+
+```yaml
+providers:
+  custom:
+    extra_body:
+      chat_template_kwargs: {enable_thinking: true}
+      skip_special_tokens: false
+compression:
+  enabled: false
+agent:
+  disabled_toolsets: [web, search, x_search, browser, vision, image_gen, video, video_gen, computer_use]
+gateway:
+  unmanaged_idle_exit_seconds: 20
+```
+
+`gateway.unmanaged_idle_exit_seconds` in the overlay replaces `--idle-exit`. A JSON overlay (`.json`, or a file whose contents are a JSON object) is accepted too. Do not put `api_key` in the overlay; that field is dropped. Use `api_key_env` instead.
+
+One task, `-j 1`, and `--out <dir>` still append the usual `trials.jsonl` line (`scored`, `agent_failed`, `infra_error`, or `skipped`). The line schema is unchanged.
+
+`trials.jsonl` from that directory is what an external trainer should read. The API key is redacted from the runner's stdout, stderr, `trials.jsonl`, `REPORT.md`, and the trial files copied into `--out`.
 
 Before the suite, one cheap turn checks the provider. HTTP 400, 401, 403, 404, or a gateway that dies on startup aborts the whole run instead of failing every task. SIGINT and SIGTERM cancel in-flight trials, stop their gateways, and record `infra_error` / `interrupted`.
 
@@ -167,9 +215,11 @@ sha256 of the gws tarball: `4db473dde4b1ab872e4ff35d769b0d4af1f1a6441a605e79d5cf
 
 Hermes still sees a stub `gh` on its process `PATH`. Only the tool shell, via `terminal.shell_init_files`, sees the real wrappers.
 
+The wrappers export `HTTPS_PROXY` / `HTTP_PROXY` at the mock proxy and set `NO_PROXY` / `no_proxy` to `localhost,127.0.0.1,::1` plus the host of `--base-url` when that host is not one of the mocked APIs. `ALL_PROXY` is unset. The tool-shell init script sets the same `NO_PROXY` list, and the Hermes process itself never receives `HTTP_PROXY` or `HTTPS_PROXY`. A local vLLM on `127.0.0.1` or `localhost` is therefore not intercepted by the mock proxy. `gmail.googleapis.com` and `api.github.com` still go through it. The proxy also refuses `CONNECT` to any other host, including loopback, so a client that ignored `NO_PROXY` cannot be silently rewritten.
+
 ## What the Hermes adapter runs
 
-For each turn, with a clean environment (`HOME`, `HERMES_HOME`, `TMPDIR`, `PINCH_TRIAL_ID`, `LANG`, `TERM`, and `OPENROUTER_API_KEY` when the provider is OpenRouter):
+For each turn, with a clean environment (`HOME`, `HERMES_HOME`, `TMPDIR`, `PINCH_TRIAL_ID`, `LANG`, `TERM`, `NO_PROXY` for loopback, `OPENROUTER_API_KEY` when the provider is OpenRouter, and `OPENAI_API_KEY` or the `api_key_env` name when the provider is custom):
 
 ```
 hermes --usage-file <trial>/turnN.usage.json chat \
@@ -252,7 +302,7 @@ The tests include a fake Hermes (`internal/agent/hermes/testdata/fakehermes.py`)
 
 ## Not yet
 
-- No live model call is part of the default test suite. A live run needs `OPENROUTER_API_KEY` and a Hermes v0.23.4 checkout. This tree was developed in an environment without that key, so end-to-end execution was verified with the fake Hermes and a fake judge server, not against OpenRouter.
+- No live model call is part of the default test suite. A live OpenRouter run needs `OPENROUTER_API_KEY` and a Hermes v0.23.4 checkout. A local server uses `--provider custom` and `--base-url` instead. This tree was developed without that key, so end-to-end execution was verified with the fake Hermes and a fake judge server, not against OpenRouter.
 - No bubblewrap, Landlock, Firecracker, or enroot backend. `--shard` and `pinch merge` are the hooks those deployments would use. Bake the Hermes checkout and its venv into an image; do not build a wheel.
-- Hermes still spends an extra call on session titles, and the generated config does not turn off curator, kanban, or the update check. Those keys were left alone rather than guessed.
+- The generated trial config turns off the update check, title generation, and the curator. Kanban is left at Hermes's default.
 - Process isolation does not stop the agent from touching paths outside the trial directory.
