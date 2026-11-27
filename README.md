@@ -85,7 +85,7 @@ Useful flags:
 | `--shard i/N` | This process runs trial units where `seq % N == i`. |
 | `--tmp` | Node-local temp root. Default `$TMPDIR/pinch`. Keep this off NFS. |
 | `--judge-model` | Required when the suite contains `hybrid` or `llm_judge` tasks. |
-| `--judge-provider` | `openrouter` (default), `azure`, or `openai`. |
+| `--judge-provider` | `openrouter`, `azure`, or `openai`. Empty uses `PINCH_JUDGE_PROVIDER`, then `azure` when `AZURE_OPENAI_ENDPOINT` is set, otherwise `openrouter`. |
 | `--judge-j` | Parallel judge calls. Default 2. Independent of `-j`. |
 | `--judge-timeout` | HTTP deadline for one judge completion. Default 300s. |
 | `--preflight-timeout` | Deadline for the preflight turn. Default 120s. A timeout aborts the run, records each unstarted task as `infra_error` / `preflight`, and exits non-zero. |
@@ -185,11 +185,60 @@ It does not pass `--run-budget`, `--ignore-user-config`, or `-z`. The trial `con
 
 ## Judge
 
-`pinch run` calls the judge for `hybrid` and `llm_judge` tasks. Pass `--judge-model` and `--judge-provider` (`openrouter` or `azure`). The model string is sent as-is, including slashes. The request never includes `temperature`. Invalid JSON is retried; a judge failure is `infra_error`, not a score of 0. Results are cached on the full prompt under the results directory. Each trial stores `judge_prompt.txt` and `judge_response.txt`.
+`pinch run` calls the judge for `hybrid` and `llm_judge` tasks. Pass `--judge-model` and `--judge-provider` (`openrouter`, `openai`, or `azure`). Any other provider name is treated as `openrouter`. For `openrouter` and `openai`, the model string goes in the JSON body as-is, including slashes. For `azure`, `--judge-model` is the deployment name and is placed in the URL path. The request never includes `temperature`. Invalid JSON is retried; a judge failure is `infra_error`, not a score of 0. Results are cached on the full prompt under the results directory. Each trial stores `judge_prompt.txt` and `judge_response.txt`.
 
-Environment fallbacks: `OPENROUTER_API_KEY` or `PINCH_JUDGE_API_KEY`, `PINCH_JUDGE_BASE_URL`, and for Azure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, and `AZURE_OPENAI_API_VERSION`.
+When `--judge-provider` is empty, the runner reads `PINCH_JUDGE_PROVIDER`. If that is also empty, `AZURE_OPENAI_ENDPOINT` selects `azure`; otherwise the provider is `openrouter`.
+
+Keys and base URLs prefer `PINCH_JUDGE_API_KEY` and `PINCH_JUDGE_BASE_URL`, then the provider's own variables. OpenRouter uses `OPENROUTER_API_KEY` and, when `PINCH_JUDGE_BASE_URL` is unset, `https://openrouter.ai/api/v1`. The `openai` provider uses `OPENAI_API_KEY` and `OPENAI_BASE_URL`, and defaults the base URL to `https://api.openai.com/v1`.
+
+Dollar cost is recorded only when the response `usage` object has `cost` or `total_cost` greater than zero (`cost_status: estimated`). Otherwise the judge cost is `unknown`. A cached judge call is `cost_status: cached` and is left out of the dollar sum. Known agent costs plus an `unknown` judge cost make the run `cost_status` `partial`.
 
 Hybrid scores use the task's `[weights]`. When upstream omitted them, the split is 50/50.
+
+### Azure OpenAI v1 API
+
+Use this for an OpenAI-compatible endpoint such as `https://<resource>.openai.azure.com/openai/v1`. Pass `--judge-provider openai` and set `--judge-model` to the deployment or model name. `--judge-provider openai` sends `POST .../openai/v1/chat/completions` with `Authorization: Bearer` and `"model"` in the request body, and it does not send `temperature`. That matches Azure OpenAI's v1 API directly.
+
+```bash
+export PINCH_JUDGE_BASE_URL=https://<resource>.openai.azure.com/openai/v1
+export PINCH_JUDGE_API_KEY="$AZURE_OPENAI_API_KEY"
+
+./pinch run \
+  --agent hermes \
+  --model google/gemma-4-26b-a4b-it \
+  --provider openrouter \
+  --judge-model <model> \
+  --judge-provider openai \
+  --suite suite/full \
+  -j 4 \
+  --out pinch-results/full
+```
+
+Azure does not return dollar cost metadata in the response, so the judge cost is `unknown`. With a known agent cost, the overall run is `cost_status=partial`.
+
+### Azure OpenAI deployment endpoint
+
+`--judge-provider azure` is the legacy deployment URL, not the v1 API. The base URL is `PINCH_JUDGE_BASE_URL`, then `AZURE_OPENAI_ENDPOINT`. The key is `PINCH_JUDGE_API_KEY`, then `AZURE_OPENAI_API_KEY`. The `api-version` query parameter is `PINCH_JUDGE_API_VERSION`, then `AZURE_OPENAI_API_VERSION`. All three are required. There is no default API version. The client posts to `{base}/openai/deployments/<deployment>/chat/completions?api-version=<api-version>` with an `api-key` header. The JSON body is `messages` only: `"model"` is omitted because the deployment name is in the path, and `temperature` is omitted.
+
+Pass the resource root, `https://<resource>.openai.azure.com`, not an `/openai/v1` URL. The `azure` provider appends `/openai/deployments/<deployment>/chat/completions` and omits `"model"` from the body, so an `/openai/v1` base is requested at the wrong path. The v1 endpoint belongs on `--judge-provider openai`, above.
+
+```bash
+export AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com
+export AZURE_OPENAI_API_KEY=...
+export AZURE_OPENAI_API_VERSION=<api-version>
+
+./pinch run \
+  --agent hermes \
+  --model google/gemma-4-26b-a4b-it \
+  --provider openrouter \
+  --judge-model <deployment> \
+  --judge-provider azure \
+  --suite suite/full \
+  -j 4 \
+  --out pinch-results/full
+```
+
+`<deployment>` is the Azure deployment name passed as `--judge-model`. `PINCH_JUDGE_BASE_URL`, `PINCH_JUDGE_API_KEY`, and `PINCH_JUDGE_API_VERSION` override the `AZURE_OPENAI_*` variables when they are set. The same missing dollar-cost metadata applies here: the judge cost is `unknown`, and the run `cost_status` is `partial` when the agent turns have a known cost.
 
 `pinch report <results-dir>` writes a markdown summary: overall mean, per-category means, status counts, cost, and the slowest tasks.
 
