@@ -80,7 +80,7 @@ func (a *Adapter) Version(ctx context.Context) (string, error) {
 	defer func() {
 		_, _ = a.Iso.Sweep(env)
 	}()
-	if err := writeConfig(env.HermesHome, a.Opt.IdleExitSeconds, 0); err != nil {
+	if err := writeConfig(env.HermesHome, a.Opt.IdleExitSeconds, 0, ""); err != nil {
 		return "", err
 	}
 	stdout, err := os.Create(filepath.Join(env.Root, "version.stdout"))
@@ -136,14 +136,14 @@ func (a *Adapter) Prepare(_ context.Context, tr *agent.Trial) error {
 			budget = 1
 		}
 	}
-	return writeConfig(tr.Env.HermesHome, a.Opt.IdleExitSeconds, budget)
+	return writeConfig(tr.Env.HermesHome, a.Opt.IdleExitSeconds, budget, tr.ShellInit)
 }
 
 // writeConfig is the whole Hermes config for a fresh trial home.
 // updates.check disables the passive `git ls-remote` banner.
 // auxiliary.title_generation.enabled disables the extra title model call.
 // curator.enabled disables background skill maintenance.
-func writeConfig(hermesHome string, idle, budget int) error {
+func writeConfig(hermesHome string, idle, budget int, shellInit string) error {
 	if idle <= 0 {
 		idle = 30
 	}
@@ -156,6 +156,12 @@ func writeConfig(hermesHome string, idle, budget int) error {
 	b.WriteString("auxiliary:\n  title_generation:\n    enabled: false\n")
 	b.WriteString("curator:\n  enabled: false\n")
 	b.WriteString("plugins:\n  auto_update_check_hours: 0\n")
+	if shellInit != "" {
+		// Sourced after the login profile, so the trial wbin stays ahead of
+		// /usr/local/bin. Only mock trials set this. Hermes itself does not
+		// get HTTPS_PROXY.
+		fmt.Fprintf(&b, "terminal:\n  shell_init_files:\n    - %q\n", shellInit)
+	}
 	return os.WriteFile(filepath.Join(hermesHome, "config.yaml"), []byte(b.String()), 0o644)
 }
 

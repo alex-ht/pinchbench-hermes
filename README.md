@@ -78,6 +78,8 @@ Useful flags:
 | Flag | Meaning |
 | --- | --- |
 | `--hermes-bin` | Hermes executable. Default `hermes` on `PATH`. |
+| `--gws-bin` | `gws` for mocked Workspace tasks. Default: `gws` on `PATH`. |
+| `--gh-bin` | `gh` for the mocked GitHub task. Default: `gh` on `PATH`. |
 | `--tasks a,b` | Subset of the suite. |
 | `--trials N` | Repeats per task. |
 | `--shard i/N` | This process runs trial units where `seq % N == i`. |
@@ -143,14 +145,27 @@ The task timeout starts when the trial acquires an agent slot. Time spent waitin
 
 A task directory contains `task.toml`, `rubric.md`, optional `grader.py` (`llm_judge` tasks have none), and optional `fixtures/` and `private/`. Private files are given to the grader through `ctx` and are not copied into the workspace.
 
-`suite/full` is every upstream task (147): 25 automated, 101 hybrid, 21 `llm_judge`. Four are `skip = true` and show up as `skipped`:
+`suite/full` is every upstream task (147): 25 automated, 101 hybrid, 21 `llm_judge`. Image generation, browser, and network tasks still run. They declare a capability and can score low when the tool is unavailable. Rebuild the full suite with `./pinch convert --from /path/to/pinchbench --out suite/full --only all`.
 
-| Task | Reason |
-| --- | --- |
-| `task_gws_email_triage`, `task_gws_cross_service`, `task_gws_task_management` | Need the `gws` CLI and an fws Google Workspace mock. |
-| `task_gh_issue_triage` | Needs `gh` against a provisioned `testuser/my-project` repository. The trial PATH has a stub `gh`. |
+## Mocked `gws` and `gh` tasks
 
-Image generation, browser, and network tasks still run. They declare a capability and can score low when the tool is unavailable. Rebuild the full suite with `./pinch convert --from /path/to/pinchbench --out suite/full --only all`.
+Four tasks talk to a per-trial mock instead of the network: `task_gws_email_triage`, `task_gws_cross_service`, `task_gws_task_management` (`mock = "gws"`), and `task_gh_issue_triage` (`mock = "gh"`, repository `testuser/my-project`). Each trial gets its own proxy on `127.0.0.1:0` and its own CA. Pass `--gws-bin` and `--gh-bin`, or leave them empty to use `PATH`. A missing binary skips only the tasks that need it.
+
+```bash
+scripts/fetch-mock-clis.sh "$HOME/.local/bin"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+The script downloads:
+
+| Tool | Pin | URL |
+| --- | --- | --- |
+| gws | 0.22.5, static musl | https://github.com/googleworkspace/cli/releases/download/v0.22.5/google-workspace-cli-x86_64-unknown-linux-musl.tar.gz |
+| gh | 2.103.0 | https://github.com/cli/cli/releases/download/v2.103.0/gh_2.103.0_linux_amd64.tar.gz |
+
+sha256 of the gws tarball: `4db473dde4b1ab872e4ff35d769b0d4af1f1a6441a605e79d5cf8ada9c87e920`. sha256 of the gh tarball: `fdd768eb70f6409f80fcfa9f3a1c0adf0fc98d827ab3ce0bed2ac22762c5d786`.
+
+Hermes still sees a stub `gh` on its process `PATH`. Only the tool shell, via `terminal.shell_init_files`, sees the real wrappers.
 
 ## What the Hermes adapter runs
 

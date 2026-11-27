@@ -61,6 +61,8 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	outDir := fs.String("out", "", "results directory (default pinch-results/<timestamp>)")
 	tmpDir := fs.String("tmp", "", "node-local temp root (default $TMPDIR/pinch)")
 	hermesBin := fs.String("hermes-bin", "hermes", "hermes executable")
+	gwsBin := fs.String("gws-bin", "", "gws executable for mocked Workspace tasks (default: gws on PATH)")
+	ghBin := fs.String("gh-bin", "", "gh executable for mocked GitHub tasks (default: gh on PATH)")
 	taskList := fs.String("tasks", "", "comma-separated task ids")
 	resume := fs.Bool("resume", true, "skip scored and agent-failed trials already in trials.jsonl; re-run infra errors")
 	force := fs.Bool("force", false, "resume even when model, provider, agent version, or suite hash differ")
@@ -118,6 +120,8 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		ShardIndex:       shardIndex,
 		ShardCount:       shardCount,
 		HermesBin:        *hermesBin,
+		GWSBin:           *gwsBin,
+		GHBin:            *ghBin,
 		TaskIDs:          tasks,
 		Resume:           *resume,
 		Force:            *force,

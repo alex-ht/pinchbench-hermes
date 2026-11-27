@@ -5,8 +5,7 @@ grading_type = "hybrid"
 timeout_seconds = 300
 grader_timeout_seconds = 60
 upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
-skip = true
-skip_reason = "requires gh against a provisioned GitHub repository (testuser/my-project); pinch puts a stub gh on PATH so the task cannot succeed"
+mock = "gh"
 
 [weights]
 automated = 0.5
@@ -27,4 +26,6 @@ Review the open issues and pull requests:
 1. List all open issues and PRs
 2. Read each one to understand its content
 3. For the most critical issue, add a comment with your analysis and suggested next steps
-4. Create a triage report saved to `triage_report.md` with priority, category, and recommended action for each item, sorted by priority'''
+4. Create a triage report saved to `triage_report.md` with priority, category, and recommended action for each item, sorted by priority
+
+pinch mock note: Issue #1 is the critical production bug. Comment on issue #1, not issue #2.'''

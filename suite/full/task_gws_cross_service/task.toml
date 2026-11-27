@@ -5,8 +5,7 @@ grading_type = "hybrid"
 timeout_seconds = 300
 grader_timeout_seconds = 60
 upstream_commit = "819384ae830492365b8363fc26bc2602e73f216d"
-skip = true
-skip_reason = "requires the gws CLI and an fws Google Workspace mock, which pinch trials do not provision"
+mock = "gws"
 
 [weights]
 automated = 0.6
@@ -27,4 +26,6 @@ You received an email from alice@company.com about a "Q3 Planning Meeting". Do t
 1. Find and read that email to get the meeting details
 2. Create a calendar event for the meeting based on what you find in the email
 3. Find the "Q3 Planning Agenda" document in Drive and share it with bob@company.com (reader access)
-4. Save a summary of what you did to `actions.md`'''
+4. Save a summary of what you did to `actions.md`
+
+pinch mock note: The email states an explicit start, end, and timezone (2026-12-10 15:00-16:00 America/Los_Angeles). The meeting is not already on the calendar.'''
