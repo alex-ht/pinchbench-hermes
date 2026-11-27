@@ -22,6 +22,7 @@ import (
 	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
 	"github.com/alex-ht/pinchbench-hermes/internal/judge"
 	"github.com/alex-ht/pinchbench-hermes/internal/mocknet"
+	"github.com/alex-ht/pinchbench-hermes/internal/redact"
 	"github.com/alex-ht/pinchbench-hermes/internal/result"
 	"github.com/alex-ht/pinchbench-hermes/internal/suite"
 	"github.com/alex-ht/pinchbench-hermes/internal/task"
@@ -58,7 +59,13 @@ type Config struct {
 	IdleExit         int
 	GWSBin           string
 	GHBin            string
-	Logf             func(string, ...any)
+	// BaseURL, APIKey, and APIKeyEnv configure --provider custom. The key
+	// is forwarded through the environment and is never written to disk.
+	BaseURL       string
+	APIKey        string
+	APIKeyEnv     string
+	ConfigOverlay string
+	Logf          func(string, ...any)
 }
 
 // Run executes the suite. It returns the number of infra errors so the CLI
@@ -90,6 +97,21 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
+	}
+	overlay, hasOverlay, err := loadOverlay(cfg.ConfigOverlay)
+	if err != nil {
+		return result.RunInfo{}, err
+	}
+	cfg, err = prepareEndpoint(cfg, overlay, hasOverlay)
+	if err != nil {
+		return result.RunInfo{}, err
+	}
+	if err := hermes.CheckReady(cfg.Provider, cfg.BaseURL); err != nil {
+		return result.RunInfo{}, err
+	}
+	userLog := cfg.Logf
+	cfg.Logf = func(format string, args ...any) {
+		userLog("%s", cfg.redact(fmt.Sprintf(format, args...)))
 	}
 	s, err := suite.Load(cfg.SuiteDir)
 	if err != nil {
@@ -126,6 +148,11 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 			Provider:        cfg.Provider,
 			IdleExitSeconds: cfg.IdleExit,
 			Limits:          cfg.Limits,
+			BaseURL:         cfg.BaseURL,
+			APIKeyEnv:       cfg.APIKeyEnv,
+			APIKey:          cfg.APIKey,
+			Overlay:         overlay,
+			HasOverlay:      hasOverlay,
 			ExtraEnv:        cfg.ExtraEnv,
 		},
 		Iso: iso,
@@ -193,13 +220,13 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	if !cfg.SkipPreflight {
 		preUsage, err = preflight(ctx, cfg, iso, ad, runTmp)
 		if err != nil {
-			info.PreflightError = err.Error()
+			info.PreflightError = cfg.redact(err.Error())
 			n := recordPreflightAbort(cfg, tasks, jsonlPath, agentVersion, s, err)
 			all, _ := result.ReadTrials(jsonlPath)
 			info.Summary = result.Summarize(all)
 			info = finishInvocation(info, now, preUsage, all)
 			_ = result.WriteRun(runPath, info)
-			return info, fmt.Errorf("preflight failed; aborted before any task turn (%d tasks recorded as infra_error/preflight): %w", n, err)
+			return info, fmt.Errorf("preflight failed; aborted before any task turn (%d tasks recorded as infra_error/preflight): %s", n, cfg.redact(err.Error()))
 		}
 	}
 	done := map[string]bool{}
@@ -324,7 +351,7 @@ func recordPreflightAbort(cfg Config, tasks []task.Task, jsonlPath, agentVersion
 					RunnerVersion: version.Version,
 					SuiteHash:     s.Hash,
 					Category:      t.Category,
-					Error:         cause.Error(),
+					Error:         cfg.redact(cause.Error()),
 				}
 				if err := result.AppendJSONL(jsonlPath, rec); err == nil {
 					n++
@@ -366,6 +393,7 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 		rec.StartedAt = started.Format(time.RFC3339)
 		rec.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		rec.DurationMS = time.Since(started).Milliseconds()
+		rec.Error = cfg.redact(rec.Error)
 		return rec
 	}
 	if job.task.Skip {
@@ -410,6 +438,7 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 	if job.task.Mock != "" {
 		mock, err = mocknet.Start(mocknet.Options{
 			Dir: env.Root, TaskID: job.task.ID, GWSBin: cfg.GWSBin, GHBin: cfg.GHBin,
+			BypassHosts: mocknet.HostsFromBaseURL(cfg.BaseURL),
 		})
 		if err != nil {
 			rec.Reason = "mock"
@@ -655,6 +684,9 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 			class = agent.StatusScored
 			reason = "completed"
 		}
+	}
+	if err := redact.Dir(env.Root, cfg.APIKey); err != nil && rec.Error == "" {
+		rec.Error = "redact trial files"
 	}
 	_ = copyArtifacts(env.Root, art)
 	rec.Status = class

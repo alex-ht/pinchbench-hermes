@@ -526,7 +526,7 @@ func TestTaskTimeoutIsAgentFailedAndGraded(t *testing.T) {
 		t.Fatalf("%+v", info.Summary)
 	}
 	trials, _ := result.ReadTrials(filepath.Join(out, "trials.jsonl"))
-	if trials[0].Reason != "timeout" || trials[0].Retryable || trials[0].Score == nil {
+	if trials[0].Reason != "timeout" || trials[0].Retryable || trials[0].Score == nil || trials[0].LeftoverProcesses != 0 {
 		t.Fatalf("%+v", trials[0])
 	}
 	// agent_failed is kept on resume.

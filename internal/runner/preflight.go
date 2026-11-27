@@ -9,6 +9,7 @@ import (
 
 	"github.com/alex-ht/pinchbench-hermes/internal/agent"
 	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
+	"github.com/alex-ht/pinchbench-hermes/internal/redact"
 	"github.com/alex-ht/pinchbench-hermes/internal/task"
 )
 
@@ -30,7 +31,10 @@ func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Ad
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(env.Root)
+	defer func() {
+		_ = redact.Dir(env.Root, cfg.APIKey)
+		_ = os.RemoveAll(env.Root)
+	}()
 	tsk := task.Task{
 		ID:      "preflight",
 		Timeout: timeout,
@@ -58,7 +62,7 @@ func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Ad
 		return res.Usage, fmt.Errorf("preflight failed after %s: %w", timeout, err)
 	}
 	if res.Outcome.Class != "completed" {
-		detail := strings.TrimSpace(res.Text)
+		detail := cfg.redact(strings.TrimSpace(res.Text))
 		if detail == "" {
 			detail = res.Outcome.Reason
 		}

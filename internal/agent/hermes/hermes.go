@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/alex-ht/pinchbench-hermes/internal/agent"
+	"github.com/alex-ht/pinchbench-hermes/internal/cfgyaml"
 	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
+	"github.com/alex-ht/pinchbench-hermes/internal/mocknet"
 	"github.com/alex-ht/pinchbench-hermes/internal/task"
 	"github.com/alex-ht/pinchbench-hermes/internal/trace"
 )
@@ -31,6 +33,18 @@ type Options struct {
 	Provider        string
 	IdleExitSeconds int
 	Limits          isolate.Limits
+	// BaseURL is the OpenAI-compatible server for --provider custom.
+	// It is written to providers.<name>.base_url.
+	BaseURL string
+	// APIKeyEnv is the environment variable name recorded in config.yaml.
+	// The secret itself is never written to the file.
+	APIKeyEnv string
+	// APIKey is forwarded only as APIKeyEnv in the trial process environment.
+	APIKey string
+	// Overlay is deep-merged into the generated config.yaml when HasOverlay
+	// is set. An empty map is a valid overlay.
+	Overlay    cfgyaml.Value
+	HasOverlay bool
 	// ExtraEnv is appended to the clean trial environment. It is the place
 	// for a test double to opt into leftover-process behavior.
 	ExtraEnv map[string]string
@@ -80,7 +94,7 @@ func (a *Adapter) Version(ctx context.Context) (string, error) {
 	defer func() {
 		_, _ = a.Iso.Sweep(env)
 	}()
-	if err := writeConfig(env.HermesHome, a.Opt.IdleExitSeconds, 0, ""); err != nil {
+	if err := writeConfig(env.HermesHome, configSpec{Idle: a.Opt.IdleExitSeconds}); err != nil {
 		return "", err
 	}
 	stdout, err := os.Create(filepath.Join(env.Root, "version.stdout"))
@@ -136,33 +150,112 @@ func (a *Adapter) Prepare(_ context.Context, tr *agent.Trial) error {
 			budget = 1
 		}
 	}
-	return writeConfig(tr.Env.HermesHome, a.Opt.IdleExitSeconds, budget, tr.ShellInit)
+	return writeConfig(tr.Env.HermesHome, configSpec{
+		Idle:       a.Opt.IdleExitSeconds,
+		Budget:     budget,
+		ShellInit:  tr.ShellInit,
+		Provider:   a.Opt.Provider,
+		BaseURL:    a.Opt.BaseURL,
+		APIKeyEnv:  a.Opt.APIKeyEnv,
+		APIKey:     a.Opt.APIKey,
+		Overlay:    a.Opt.Overlay,
+		HasOverlay: a.Opt.HasOverlay,
+	})
+}
+
+// configSpec is the trial config.yaml. Overlay is deep-merged on top of the
+// runner defaults, then the custom provider base URL is merged in so it
+// cannot wipe providers.<name>.extra_body.
+type configSpec struct {
+	Idle       int
+	Budget     int
+	ShellInit  string
+	Provider   string
+	BaseURL    string
+	APIKeyEnv  string
+	APIKey     string
+	Overlay    cfgyaml.Value
+	HasOverlay bool
 }
 
 // writeConfig is the whole Hermes config for a fresh trial home.
 // updates.check disables the passive `git ls-remote` banner.
 // auxiliary.title_generation.enabled disables the extra title model call.
 // curator.enabled disables background skill maintenance.
-func writeConfig(hermesHome string, idle, budget int, shellInit string) error {
+func writeConfig(hermesHome string, spec configSpec) error {
+	doc := baseConfig(spec.Idle, spec.Budget, spec.ShellInit)
+	if spec.HasOverlay {
+		if spec.Overlay.Kind != cfgyaml.KindMap {
+			return fmt.Errorf("config overlay must be a YAML/JSON map")
+		}
+		doc = cfgyaml.Merge(doc, spec.Overlay)
+	}
+	doc = applyCustomProvider(doc, spec)
+	doc = cfgyaml.StripAPIKeys(doc)
+	if spec.APIKey != "" && cfgyaml.ContainsSecret(doc, spec.APIKey) {
+		return fmt.Errorf("refusing to write config.yaml: it would contain the API key")
+	}
+	body := cfgyaml.Emit(doc)
+	if spec.APIKey != "" && strings.Contains(body, spec.APIKey) {
+		return fmt.Errorf("refusing to write config.yaml: it would contain the API key")
+	}
+	return os.WriteFile(filepath.Join(hermesHome, "config.yaml"), []byte(body), 0o644)
+}
+
+func baseConfig(idle, budget int, shellInit string) cfgyaml.Value {
 	if idle <= 0 {
 		idle = 30
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "gateway:\n  unmanaged_idle_exit_seconds: %d\n", idle)
+	doc := cfgyaml.NewMap()
+	gw := cfgyaml.NewMap()
+	gw.Set("unmanaged_idle_exit_seconds", cfgyaml.Int(int64(idle)))
+	doc.Set("gateway", gw)
 	if budget > 0 {
-		fmt.Fprintf(&b, "agent:\n  run_budget_seconds: %d\n", budget)
+		ag := cfgyaml.NewMap()
+		ag.Set("run_budget_seconds", cfgyaml.Int(int64(budget)))
+		doc.Set("agent", ag)
 	}
-	b.WriteString("updates:\n  check: false\n")
-	b.WriteString("auxiliary:\n  title_generation:\n    enabled: false\n")
-	b.WriteString("curator:\n  enabled: false\n")
-	b.WriteString("plugins:\n  auto_update_check_hours: 0\n")
+	up := cfgyaml.NewMap()
+	up.Set("check", cfgyaml.Bool(false))
+	doc.Set("updates", up)
+	title := cfgyaml.NewMap()
+	title.Set("enabled", cfgyaml.Bool(false))
+	aux := cfgyaml.NewMap()
+	aux.Set("title_generation", title)
+	doc.Set("auxiliary", aux)
+	cur := cfgyaml.NewMap()
+	cur.Set("enabled", cfgyaml.Bool(false))
+	doc.Set("curator", cur)
+	pl := cfgyaml.NewMap()
+	pl.Set("auto_update_check_hours", cfgyaml.Int(0))
+	doc.Set("plugins", pl)
 	if shellInit != "" {
 		// Sourced after the login profile, so the trial wbin stays ahead of
 		// /usr/local/bin. Only mock trials set this. Hermes itself does not
-		// get HTTPS_PROXY.
-		fmt.Fprintf(&b, "terminal:\n  shell_init_files:\n    - %q\n", shellInit)
+		// get HTTPS_PROXY; tool shells bypass the mock proxy for loopback.
+		files := cfgyaml.Seq(cfgyaml.String(shellInit))
+		term := cfgyaml.NewMap()
+		term.Set("shell_init_files", files)
+		doc.Set("terminal", term)
 	}
-	return os.WriteFile(filepath.Join(hermesHome, "config.yaml"), []byte(b.String()), 0o644)
+	return doc
+}
+
+func applyCustomProvider(doc cfgyaml.Value, spec configSpec) cfgyaml.Value {
+	name, custom, err := CustomProviderKey(spec.Provider)
+	if err != nil || !custom || strings.TrimSpace(spec.BaseURL) == "" {
+		return doc
+	}
+	entry := cfgyaml.NewMap()
+	entry.Set("base_url", cfgyaml.String(strings.TrimSpace(spec.BaseURL)))
+	if spec.APIKeyEnv != "" {
+		entry.Set("api_key_env", cfgyaml.String(spec.APIKeyEnv))
+	}
+	prov := cfgyaml.NewMap()
+	prov.Set(name, entry)
+	root := cfgyaml.NewMap()
+	root.Set("providers", prov)
+	return cfgyaml.Merge(doc, root)
 }
 
 // NewSession drops the resume id. The next RunTurn starts a fresh session.
@@ -505,6 +598,17 @@ func (a *Adapter) environ(env isolate.Environment) []string {
 			out = append(out, "OPENROUTER_API_KEY="+key)
 		}
 	}
+	if _, custom, err := CustomProviderKey(a.provider()); err == nil && custom && a.Opt.APIKeyEnv != "" && a.Opt.APIKey != "" {
+		// The value rides the env var named in providers.<name>.api_key_env.
+		// Hermes v0.23.4 scrubs that name out of tool shells because the
+		// config declares it. It is never written into config.yaml.
+		out = append(out, a.Opt.APIKeyEnv+"="+a.Opt.APIKey)
+	}
+	// Loopback policy servers must not be sent through an HTTP proxy. Mock
+	// trials set HTTP_PROXY only inside the gws/gh wrappers, and those
+	// wrappers keep the same NO_PROXY list.
+	bypass := mocknet.BypassValue(mocknet.HostsFromBaseURL(a.Opt.BaseURL))
+	out = append(out, "NO_PROXY="+bypass, "no_proxy="+bypass)
 	for _, k := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"} {
 		if v := os.Getenv(k); v != "" {
 			out = append(out, k+"="+v)

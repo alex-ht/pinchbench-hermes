@@ -189,6 +189,10 @@ def chat(args: list[str], usage_file: str | None) -> int:
     }
     if "Hello, I'm ready" in query:
         text = "Hello, I'm ready!"
+    if os.environ.get("FAKE_ECHO_SECRET") == "1":
+        leaked = os.environ.get("OPENAI_API_KEY") or os.environ.get("PINCH_API_KEY") or ""
+        sys.stderr.write("leaked-secret " + leaked + "\n")
+        text = text + " " + leaked
     if "PINCH_FAKE_WRITE" in query:
         _apply_writes(opts["--in"], query)
         text = "wrote files"
