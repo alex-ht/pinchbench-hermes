@@ -90,6 +90,7 @@ type RunInfo struct {
 	JudgeModel          string    `json:"judge_model,omitempty"`
 	JudgeProvider       string    `json:"judge_provider,omitempty"`
 	Parallelism         int       `json:"parallelism"`
+	TimeoutScale        float64   `json:"timeout_scale,omitempty"`
 	Shard               Shard     `json:"shard"`
 	Hostname            string    `json:"hostname,omitempty"`
 	Trials              int       `json:"trials"`

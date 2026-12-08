@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,13 +53,17 @@ type Config struct {
 	JudgeJobs        int
 	JudgeTimeout     time.Duration
 	PreflightTimeout time.Duration
-	Limits           isolate.Limits
-	Python           string
-	ExtraEnv         map[string]string
-	KeepTmp          bool
-	IdleExit         int
-	GWSBin           string
-	GHBin            string
+	// TimeoutScale multiplies task, grader, preflight, and judge deadlines,
+	// and the host deadlines around version, export, and gateway stop.
+	// 0 means 1. Values that are not positive are rejected.
+	TimeoutScale float64
+	Limits       isolate.Limits
+	Python       string
+	ExtraEnv     map[string]string
+	KeepTmp      bool
+	IdleExit     int
+	GWSBin       string
+	GHBin        string
 	// BaseURL, APIKey, and APIKeyEnv configure --provider custom. The key
 	// is forwarded through the environment and is never written to disk.
 	BaseURL       string
@@ -95,6 +100,12 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	if cfg.JudgeTimeout <= 0 {
 		cfg.JudgeTimeout = judge.DefaultTimeout
 	}
+	if cfg.TimeoutScale == 0 {
+		cfg.TimeoutScale = 1
+	}
+	if cfg.TimeoutScale <= 0 || math.IsNaN(cfg.TimeoutScale) || math.IsInf(cfg.TimeoutScale, 0) {
+		return result.RunInfo{}, fmt.Errorf("timeout scale must be a positive number")
+	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
@@ -123,6 +134,12 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 	}
 	cfg.GWSBin, cfg.GHBin = resolveMockBins(cfg.GWSBin, cfg.GHBin)
 	tasks = markMissingMockBins(tasks, cfg)
+	tasks = scaleTaskTimeouts(tasks, cfg.TimeoutScale)
+	cfg.PreflightTimeout = hermes.ScaleDuration(cfg.PreflightTimeout, cfg.TimeoutScale)
+	cfg.JudgeTimeout = hermes.ScaleDuration(cfg.JudgeTimeout, cfg.TimeoutScale)
+	if cfg.TimeoutScale != 1 {
+		cfg.Logf("timeout scale %g", cfg.TimeoutScale)
+	}
 	if len(tasks) == 0 {
 		return result.RunInfo{}, fmt.Errorf("suite %s has no tasks", cfg.SuiteDir)
 	}
@@ -154,6 +171,7 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 			Overlay:         overlay,
 			HasOverlay:      hasOverlay,
 			ExtraEnv:        cfg.ExtraEnv,
+			TimeoutScale:    cfg.TimeoutScale,
 		},
 		Iso: iso,
 	}
@@ -168,6 +186,7 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 			Model:         cfg.Model,
 			Provider:      cfg.Provider,
 			StartupError:  err.Error(),
+			TimeoutScale:  recordedTimeoutScale(cfg.TimeoutScale),
 		}
 		_ = result.WriteRun(filepath.Join(cfg.OutDir, "run.json"), info)
 		return info, fmt.Errorf("agent version probe failed: %w", err)
@@ -193,6 +212,7 @@ func Run(ctx context.Context, cfg Config) (result.RunInfo, error) {
 		Shard:         result.Shard{Index: cfg.ShardIndex, Count: cfg.ShardCount},
 		Hostname:      host,
 		Trials:        cfg.Trials,
+		TimeoutScale:  recordedTimeoutScale(cfg.TimeoutScale),
 	}
 	if prev != nil && cfg.Resume {
 		if bad := result.ResumeMismatch(*prev, cfg.Model, cfg.Provider, agentVersion, s.Hash); len(bad) > 0 && !cfg.Force {
@@ -546,7 +566,7 @@ func executeTrial(ctx context.Context, cfg Config, iso isolate.Backend, ad agent
 	}
 	// Teardown uses a fresh context so a SIGTERM that cancelled the run
 	// still stops the gateway and sweeps leftovers.
-	cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	cleanCtx, cleanCancel := context.WithTimeout(context.Background(), hermes.ScaleDuration(20*time.Second, cfg.TimeoutScale))
 	cleanup, tearErr := ad.Teardown(cleanCtx, tr)
 	cleanCancel()
 	rec.LeftoverProcesses = cleanup.LeftoverProcesses

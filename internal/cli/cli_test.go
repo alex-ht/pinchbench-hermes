@@ -12,10 +12,21 @@ func TestRunHelpMentionsCustomFlags(t *testing.T) {
 		t.Fatalf("code %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 	text := stdout.String() + stderr.String()
-	for _, flag := range []string{"base-url", "api-key-env", "config-overlay", "api-key"} {
+	for _, flag := range []string{"base-url", "api-key-env", "config-overlay", "api-key", "timeout-scale"} {
 		if !strings.Contains(text, flag) {
 			t.Fatalf("help missing %s\n%s", flag, text)
 		}
+	}
+}
+
+func TestTimeoutScaleRejectsNonPositive(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Main([]string{"run", "--timeout-scale", "0", "--model", "m", "--suite", t.TempDir()}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("code %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "--timeout-scale") {
+		t.Fatalf("stderr %s", stderr.String())
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,6 +49,11 @@ type Options struct {
 	// ExtraEnv is appended to the clean trial environment. It is the place
 	// for a test double to opt into leftover-process behavior.
 	ExtraEnv map[string]string
+	// TimeoutScale multiplies the adapter's own deadlines: version probe,
+	// session export, gateway stop, and the SIGTERM grace before SIGKILL.
+	// 0 and 1 leave those deadlines unchanged. The trial wall clock is the
+	// task timeout, which the runner scales before calling RunTurn.
+	TimeoutScale float64
 }
 
 // Adapter drives Hermes as a CLI subprocess. It never imports the agent.
@@ -57,6 +63,29 @@ type Adapter struct {
 }
 
 func (a *Adapter) Name() string { return "hermes" }
+
+// scaled multiplies a host deadline by TimeoutScale. A non-positive or
+// invalid scale returns d. A positive deadline stays at least one millisecond.
+func (a *Adapter) scaled(d time.Duration) time.Duration {
+	return ScaleDuration(d, a.Opt.TimeoutScale)
+}
+
+// ScaleDuration multiplies d by scale. A scale of 0 or 1 returns d.
+// A positive d is never reduced below 1ms, and overflow saturates.
+func ScaleDuration(d time.Duration, scale float64) time.Duration {
+	if d <= 0 || scale == 0 || scale == 1 || scale < 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return d
+	}
+	scaled := float64(d) * scale
+	if scaled >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
+	}
+	out := time.Duration(scaled)
+	if out < time.Millisecond {
+		return time.Millisecond
+	}
+	return out
+}
 
 // ResolveBin turns a PATH name such as "hermes" into an absolute path.
 // Trial processes get a stripped PATH, and rlimits re-exec through
@@ -107,7 +136,7 @@ func (a *Adapter) Version(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer stderr.Close()
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, a.scaled(30*time.Second))
 	defer cancel()
 	proc, err := a.Iso.Start(cctx, env, isolate.Command{
 		Argv:   []string{a.bin(), "--version"},
@@ -331,7 +360,7 @@ func (a *Adapter) RunTurn(ctx context.Context, tr *agent.Trial, turn task.Turn, 
 		_ = proc.Signal(int(syscall.SIGTERM))
 		select {
 		case <-proc.Done():
-		case <-time.After(3 * time.Second):
+		case <-time.After(a.scaled(3 * time.Second)):
 			_ = proc.Signal(int(syscall.SIGKILL))
 			<-proc.Done()
 		}
@@ -419,7 +448,7 @@ func (a *Adapter) Collect(ctx context.Context, tr *agent.Trial) (agent.Collected
 }
 
 func (a *Adapter) exportOne(ctx context.Context, tr *agent.Trial, sid, dest string) error {
-	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, a.scaled(60*time.Second))
 	defer cancel()
 	stdout, err := os.Create(filepath.Join(tr.Env.Root, "export.stdout"))
 	if err != nil {
@@ -461,7 +490,7 @@ func (a *Adapter) exportOne(ctx context.Context, tr *agent.Trial, sid, dest stri
 // trial, and reports how many processes the sweep still found.
 func (a *Adapter) Teardown(ctx context.Context, tr *agent.Trial) (agent.Cleanup, error) {
 	var notes []string
-	stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	stopCtx, cancel := context.WithTimeout(ctx, a.scaled(15*time.Second))
 	stdout, stdoutErr := os.Create(filepath.Join(tr.Env.Root, "gateway-stop.stdout"))
 	stderr, stderrErr := os.Create(filepath.Join(tr.Env.Root, "gateway-stop.stderr"))
 	if stdoutErr != nil || stderrErr != nil {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alex-ht/pinchbench-hermes/internal/agent"
+	"github.com/alex-ht/pinchbench-hermes/internal/agent/hermes"
 	"github.com/alex-ht/pinchbench-hermes/internal/isolate"
 	"github.com/alex-ht/pinchbench-hermes/internal/redact"
 	"github.com/alex-ht/pinchbench-hermes/internal/task"
@@ -50,7 +51,7 @@ func preflight(ctx context.Context, cfg Config, iso isolate.Backend, ad agent.Ad
 		return nil, err
 	}
 	defer func() {
-		cctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cctx, cancel := context.WithTimeout(context.Background(), hermes.ScaleDuration(20*time.Second, cfg.TimeoutScale))
 		defer cancel()
 		_, _ = ad.Teardown(cctx, tr)
 	}()

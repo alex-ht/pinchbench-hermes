@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -68,6 +69,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	force := fs.Bool("force", false, "resume even when model, provider, agent version, or suite hash differ")
 	skipPreflight := fs.Bool("skip-preflight", false, "do not run the cheap provider check before the suite")
 	preflightTimeout := fs.Duration("preflight-timeout", 120*time.Second, "deadline for the preflight turn")
+	timeoutScale := fs.Float64("timeout-scale", 1, "multiply task, grader, preflight, judge, and host deadlines (version, export, gateway stop)")
 	judgeModel := fs.String("judge-model", "", "LLM judge model (required for hybrid and llm_judge tasks)")
 	judgeProvider := fs.String("judge-provider", "", "judge provider: openrouter, azure, or openai")
 	judgeJobs := fs.Int("judge-j", 2, "parallel judge calls")
@@ -84,6 +86,10 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	rlimitNProc := fs.Uint64("rlimit-nproc", 0, "RLIMIT_NPROC (0 leaves the limit unset; a low cap counts every thread of this uid)")
 	rlimitCPU := fs.Uint64("rlimit-cpu", 0, "RLIMIT_CPU seconds (0 disables)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *timeoutScale <= 0 || math.IsNaN(*timeoutScale) || math.IsInf(*timeoutScale, 0) {
+		fmt.Fprintln(stderr, "--timeout-scale must be a positive number")
 		return 2
 	}
 	if *model == "" || *suiteDir == "" {
@@ -135,6 +141,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		JudgeJobs:        *judgeJobs,
 		JudgeTimeout:     *judgeTimeout,
 		PreflightTimeout: *preflightTimeout,
+		TimeoutScale:     *timeoutScale,
 		Limits: isolate.Limits{
 			AddressSpace: *rlimitAS,
 			CPUSeconds:   *rlimitCPU,
@@ -249,7 +256,7 @@ func cmdMerge(args []string, stdout, stderr io.Writer) int {
 const usageText = `pinchbench-hermes — benchmark Hermes Agent
 
 Usage:
-  pinch run --agent hermes --model <model> --suite <dir> [-j N] [--judge-model <model>] [--judge-j N] [--judge-timeout 300s] [--preflight-timeout 120s]
+  pinch run --agent hermes --model <model> --suite <dir> [-j N] [--judge-model <model>] [--judge-j N] [--judge-timeout 300s] [--preflight-timeout 120s] [--timeout-scale 1]
   pinch run --provider custom --base-url http://127.0.0.1:8000/v1 --api-key-env OPENAI_API_KEY --config-overlay overlay.yaml --model <model> --suite <dir> --tasks <id> -j 1
   pinch convert --from <upstream checkout> --out suite/full --only all
   pinch report <results-dir>
@@ -269,4 +276,8 @@ Pass --base-url, or set PINCH_BASE_URL / OPENAI_BASE_URL. Pass --api-key-env
 (or PINCH_API_KEY / OPENAI_API_KEY) so the key stays in the environment and
 out of config.yaml, logs, and trials.jsonl. --config-overlay deep-merges a
 YAML or JSON file into each trial config.yaml.
+
+--timeout-scale multiplies the task wall clock, the grader deadline, the
+preflight deadline, the judge HTTP deadline, and the host limits around
+hermes --version, sessions export, and gateway stop. 1 leaves them unchanged.
 `
