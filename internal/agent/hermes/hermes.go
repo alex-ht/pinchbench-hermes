@@ -598,11 +598,22 @@ func (a *Adapter) environ(env isolate.Environment) []string {
 			out = append(out, "OPENROUTER_API_KEY="+key)
 		}
 	}
-	if _, custom, err := CustomProviderKey(a.provider()); err == nil && custom && a.Opt.APIKeyEnv != "" && a.Opt.APIKey != "" {
-		// The value rides the env var named in providers.<name>.api_key_env.
-		// Hermes v0.23.4 scrubs that name out of tool shells because the
-		// config declares it. It is never written into config.yaml.
-		out = append(out, a.Opt.APIKeyEnv+"="+a.Opt.APIKey)
+	if _, custom, err := CustomProviderKey(a.provider()); err == nil && custom {
+		// Hermes v0.23.4 treats a fresh profile as unconfigured unless it sees
+		// a provider env var. providers.custom.base_url in config.yaml does
+		// not count, so a keyless local server exits in a few seconds with
+		// "credentials or agent init failed". OPENAI_BASE_URL is the signal
+		// Hermes documents for a local server that has no key. It does not
+		// select the endpoint; providers.<name>.base_url does.
+		if base := strings.TrimSpace(a.Opt.BaseURL); base != "" {
+			out = append(out, "OPENAI_BASE_URL="+base)
+		}
+		if a.Opt.APIKeyEnv != "" && a.Opt.APIKey != "" {
+			// The value rides the env var named in providers.<name>.api_key_env.
+			// Hermes v0.23.4 scrubs that name out of tool shells because the
+			// config declares it. It is never written into config.yaml.
+			out = append(out, a.Opt.APIKeyEnv+"="+a.Opt.APIKey)
+		}
 	}
 	// Loopback policy servers must not be sent through an HTTP proxy. Mock
 	// trials set HTTP_PROXY only inside the gws/gh wrappers, and those

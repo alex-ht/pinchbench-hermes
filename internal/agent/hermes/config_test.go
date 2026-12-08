@@ -167,6 +167,9 @@ func TestCustomEnvForwardsKeyNotOpenRouter(t *testing.T) {
 	if !strings.Contains(joined, "OPENAI_API_KEY="+secret) {
 		t.Fatal("custom key was not forwarded")
 	}
+	if !strings.Contains(joined, "OPENAI_BASE_URL=http://127.0.0.1:8000/v1") {
+		t.Fatal("keyless-server signal missing")
+	}
 	if !strings.Contains(joined, "NO_PROXY=") || !strings.Contains(joined, "127.0.0.1") || !strings.Contains(joined, "localhost") {
 		t.Fatalf("missing loopback bypass:\n%s", joined)
 	}
